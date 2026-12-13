@@ -1,0 +1,12 @@
+{
+ "CODE": [
+  "Write a Python module with a class LRUCache (get, put, delete, resize, stats) using a doubly linked list and a dict, with type hints, docstrings and pytest tests.",
+  "Write a Python command line tool that parses nginx access logs, groups the requests by status code and path, and prints the top 20 as a table. Include argument parsing, error handling and unit tests.",
+  "Write a TypeScript implementation of a priority queue with a binary heap (push, pop, peek, updatePriority, remove) and jest tests for each method.",
+  "Write a Python function that merges overlapping time intervals per user from a CSV file, streams large files, and writes JSON lines. Add a benchmark function and pytest tests."
+ ],
+ "PROSE": [
+  "Explain in detail how a heat pump works in winter, which parts limit its efficiency, and what a homeowner can do about each of them.",
+  "Write a travel essay about a rainy day in an old harbour town, with the people you meet and what they tell you."
+ ]
+}

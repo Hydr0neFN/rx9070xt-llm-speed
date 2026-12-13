@@ -1,0 +1,775 @@
+From 85014e1cf3a405fb5b182e6dc17ddd4662e5d0a3 Mon Sep 17 00:00:00 2001
+From: local <local@local>
+Date: Sun, 6 Dec 2026 19:07:36 +0100
+Subject: [PATCH 1/5] qwen4exp: optional trimmed MTP head + d2t (t25),
+ tools/mtp-trim
+
+---
+ src/models/qwen4exp.cpp              |  26 ++-
+ tools/mtp-trim/count_tokens.py       |  96 +++++++++
+ tools/mtp-trim/make_mtp_trim.py      | 287 ++++++++++++++++++++++++
+ tools/mtp-trim/test_make_mtp_trim.py | 311 +++++++++++++++++++++++++++
+ 4 files changed, 719 insertions(+), 1 deletion(-)
+ create mode 100644 tools/mtp-trim/count_tokens.py
+ create mode 100644 tools/mtp-trim/make_mtp_trim.py
+ create mode 100644 tools/mtp-trim/test_make_mtp_trim.py
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 215b78acb..2abbd8fc5 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -331,6 +331,13 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+         nextn.hc_head_norm = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_NORM, "weight", il), { n_embd, hc }, mtp_flags | TENSOR_ALLOW_RESHAPE);
+         nextn.hc_head_down = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_DOWN, "weight", il), { hc_dim, hc_lr }, mtp_flags);
+         nextn.hc_head_up   = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_UP,   "weight", il), { hc_lr, hc_dim }, mtp_flags);
++
++        if (const struct ggml_tensor * d2t_meta = ml.get_tensor_meta("d2t")) {
++            const int64_t n_vocab_draft = d2t_meta->ne[0];
++            nextn.shared_head_head = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD, "weight", il), { n_embd, n_vocab_draft }, mtp_flags);
++            d2t                    = create_tensor(tn(LLM_TENSOR_D2T),                                { n_vocab_draft },         mtp_flags);
++            LLAMA_LOG_INFO("%s: qwen4exp MTP using d2t mapping (draft_vocab_size = %lld)\n", __func__, (long long) n_vocab_draft);
++        }
+     }
+ }
+ 
+@@ -677,7 +684,24 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
+-    cur = build_lora_mm(model.output, cur);
++    if (layer.nextn.shared_head_head && model.d2t) {
++        cur = build_lora_mm(layer.nextn.shared_head_head, cur);
++
++        const int64_t n_draft_vocab = cur->ne[0];
++        const int64_t n_outputs     = cur->ne[1];
++        const int64_t n_vocab       = (int64_t) model.vocab.n_tokens();
++
++        GGML_ASSERT(model.d2t->type == GGML_TYPE_I64);
++        GGML_ASSERT(model.d2t->ne[0] == n_draft_vocab);
++
++        ggml_tensor * logits = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_vocab, n_outputs), -INFINITY);
++        cur = ggml_set_rows(ctx0, logits,
++                ggml_reshape_3d(ctx0, cur,       1,             n_draft_vocab, n_outputs),
++                ggml_reshape_3d(ctx0, model.d2t, n_draft_vocab, 1,             1));
++        cur = ggml_reshape_2d(ctx0, cur, n_vocab, n_outputs);
++    } else {
++        cur = build_lora_mm(model.output, cur);
++    }
+     cb(cur, "result_output", -1);
+     res->t_logits = cur;
+ }
+diff --git a/tools/mtp-trim/count_tokens.py b/tools/mtp-trim/count_tokens.py
+new file mode 100644
+index 000000000..321843c4b
+--- /dev/null
++++ b/tools/mtp-trim/count_tokens.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python3
++from __future__ import annotations
++
++import argparse
++import json
++import urllib.request
++from collections import Counter
++from pathlib import Path
++from typing import Any, Iterator
++
++MAX_CHUNK_CHARS = 16000
++
++
++def iter_json_strings(obj: Any) -> Iterator[str]:
++    """Yield every string value in a parsed JSON value recursively."""
++    if isinstance(obj, str):
++        yield obj
++    elif isinstance(obj, dict):
++        for val in obj.values():
++            yield from iter_json_strings(val)
++    elif isinstance(obj, list):
++        for item in obj:
++            yield from iter_json_strings(item)
++
++
++def iter_file_texts(path: Path) -> Iterator[str]:
++    """Yield text segments from a .jsonl or .txt file."""
++    if path.suffix.lower() == ".jsonl":
++        with path.open("r", encoding="utf-8") as fp:
++            for line in fp:
++                line = line.strip()
++                if not line:
++                    continue
++                obj = json.loads(line)
++                yield from iter_json_strings(obj)
++    else:
++        yield path.read_text(encoding="utf-8")
++
++
++def chunk_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> Iterator[str]:
++    for start in range(0, len(text), max_chars):
++        yield text[start : start + max_chars]
++
++
++def tokenize_chunk(tokenize_url: str, chunk: str, api_key: str | None) -> list[int]:
++    payload = json.dumps({"content": chunk, "add_special": False}).encode("utf-8")
++    headers = {"Content-Type": "application/json"}
++    if api_key:
++        headers["Authorization"] = f"Bearer {api_key}"
++    req = urllib.request.Request(tokenize_url, data=payload, headers=headers, method="POST")
++    with urllib.request.urlopen(req) as resp:
++        data = json.loads(resp.read().decode("utf-8"))
++    return [int(tok) for tok in data["tokens"]]
++
++
++def count_tokens(
++    server_url: str,
++    input_paths: list[Path],
++    out_path: Path,
++    api_key: str | None = None,
++) -> dict[str, Any]:
++    tokenize_url = f"{server_url.rstrip('/')}/tokenize"
++    counts: Counter[int] = Counter()
++
++    for path in input_paths:
++        for text in iter_file_texts(path):
++            if not text:
++                continue
++            for chunk in chunk_text(text):
++                for tok_id in tokenize_chunk(tokenize_url, chunk, api_key):
++                    counts[tok_id] += 1
++
++    total = sum(counts.values())
++    result = {
++        "n_tokens_total": total,
++        "counts": {str(tid): counts[tid] for tid in sorted(counts)},
++    }
++    out_path.parent.mkdir(parents=True, exist_ok=True)
++    out_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
++    return result
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description="Count token frequencies via llama-server /tokenize")
++    parser.add_argument("--server", required=True, help="llama-server base URL")
++    parser.add_argument("--api-key", default=None, help="Optional API key for Bearer auth")
++    parser.add_argument("--input", nargs="+", type=Path, required=True, help="Input .jsonl or .txt files")
++    parser.add_argument("--out", type=Path, required=True, help="Output JSON file path")
++    args = parser.parse_args()
++
++    result = count_tokens(args.server, args.input, args.out, api_key=args.api_key)
++    print(f"n_tokens_total={result['n_tokens_total']} unique_tokens={len(result['counts'])} out={args.out}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/mtp-trim/make_mtp_trim.py b/tools/mtp-trim/make_mtp_trim.py
+new file mode 100644
+index 000000000..9b32075c5
+--- /dev/null
++++ b/tools/mtp-trim/make_mtp_trim.py
+@@ -0,0 +1,287 @@
++#!/usr/bin/env python3
++from __future__ import annotations
++
++import argparse
++import json
++import re
++import sys
++from collections import Counter
++from pathlib import Path
++from typing import Any
++
++import numpy as np
++
++# Load the in-tree gguf package
++_GGUF_PY_DIR = Path(__file__).resolve().parent.parent.parent / "gguf-py"
++if _GGUF_PY_DIR.exists() and str(_GGUF_PY_DIR) not in sys.path:
++    sys.path.insert(0, str(_GGUF_PY_DIR))
++
++import gguf  # noqa: E402
++
++_SPLIT_RE = re.compile(r"^(.+)-00001-of-(\d{5})\.gguf$")
++_EH_PROJ_RE = re.compile(r"^blk\.(\d+)\.nextn\.eh_proj\.weight$")
++
++
++def resolve_split_paths(model_path: Path) -> list[Path]:
++    """Return all split paths if model_path is the first shard, else [model_path]."""
++    match = _SPLIT_RE.match(model_path.name)
++    if not match:
++        if not model_path.is_file():
++            raise FileNotFoundError(f"Model file not found: {model_path}")
++        return [model_path]
++
++    prefix = match.group(1)
++    n_splits = int(match.group(2))
++    if n_splits < 1:
++        raise ValueError(f"Invalid split count {n_splits} in {model_path.name}")
++
++    paths: list[Path] = []
++    for idx in range(1, n_splits + 1):
++        shard_path = model_path.parent / f"{prefix}-{idx:05d}-of-{n_splits:05d}.gguf"
++        if not shard_path.is_file():
++            raise FileNotFoundError(f"Missing split shard: {shard_path}")
++        paths.append(shard_path)
++    return paths
++
++
++def get_field_data(reader: gguf.GGUFReader, key: str) -> Any:
++    field = reader.get_field(key)
++    return field.contents() if field is not None else None
++
++
++def find_mtp_layer_index(readers: list[gguf.GGUFReader]) -> int:
++    indices: list[int] = []
++    for reader in readers:
++        for tensor in reader.tensors:
++            match = _EH_PROJ_RE.match(tensor.name)
++            if match:
++                indices.append(int(match.group(1)))
++    if not indices:
++        raise ValueError("Missing blk.<i>.nextn.eh_proj.weight tensor in input GGUF")
++    unique_indices = sorted(set(indices))
++    if len(unique_indices) > 1:
++        raise ValueError(f"Expected a single MTP layer index, found {unique_indices}")
++    return unique_indices[0]
++
++
++def find_source_matrix(readers: list[gguf.GGUFReader]) -> tuple[gguf.GGUFReader, gguf.ReaderTensor]:
++    fallback: tuple[gguf.GGUFReader, gguf.ReaderTensor] | None = None
++    for reader in readers:
++        for tensor in reader.tensors:
++            if tensor.name == "output.weight":
++                return reader, tensor
++            if tensor.name == "token_embd.weight" and fallback is None:
++                fallback = (reader, tensor)
++    if fallback is not None:
++        return fallback
++    raise ValueError("Neither output.weight nor token_embd.weight found in input GGUF")
++
++
++def load_counts(counts_paths: list[Path]) -> Counter[int]:
++    counts: Counter[int] = Counter()
++    for path in counts_paths:
++        data = json.loads(path.read_text(encoding="utf-8"))
++        raw_counts = data.get("counts", {})
++        for tid_str, count in raw_counts.items():
++            counts[int(tid_str)] += int(count)
++    return counts
++
++
++def select_token_ids(
++    reader: gguf.GGUFReader,
++    counts: Counter[int],
++    n_vocab: int,
++    k: int,
++) -> list[int]:
++    if k > n_vocab:
++        raise ValueError(f"k ({k}) exceeds n_vocab ({n_vocab})")
++
++    forced: set[int] = set()
++
++    token_types = get_field_data(reader, gguf.Keys.Tokenizer.TOKEN_TYPE)
++    if token_types is not None:
++        for tid, ttype in enumerate(token_types):
++            if ttype in (3, 4) and 0 <= tid < n_vocab:
++                forced.add(tid)
++
++    special_keys = (
++        gguf.Keys.Tokenizer.BOS_ID,
++        gguf.Keys.Tokenizer.EOS_ID,
++        gguf.Keys.Tokenizer.EOT_ID,
++        gguf.Keys.Tokenizer.PAD_ID,
++    )
++    for key in special_keys:
++        val = get_field_data(reader, key)
++        if val is None:
++            continue
++        if isinstance(val, (list, tuple)):
++            for item in val:
++                tid = int(item)
++                if 0 <= tid < n_vocab:
++                    forced.add(tid)
++        else:
++            tid = int(val)
++            if 0 <= tid < n_vocab:
++                forced.add(tid)
++
++    if k < len(forced):
++        raise ValueError(f"k ({k}) is smaller than the {len(forced)} forced token ids")
++
++    remaining = k - len(forced)
++    candidates = [tid for tid in range(n_vocab) if tid not in forced]
++    candidates.sort(key=lambda tid: (-counts.get(tid, 0), tid))
++    selected = sorted(forced | set(candidates[:remaining]))
++    return selected
++
++
++def copy_kv_pairs(readers: list[gguf.GGUFReader], writer: gguf.GGUFWriter) -> None:
++    seen_keys: set[str] = set()
++    for reader in readers:
++        for field in reader.fields.values():
++            if (
++                field.name == gguf.Keys.General.ARCHITECTURE
++                or field.name.startswith("GGUF.")
++                or field.name.startswith("split.")
++                or field.name in seen_keys
++            ):
++                continue
++
++            val_type = field.types[0]
++            sub_type = field.types[-1] if val_type == gguf.GGUFValueType.ARRAY else None
++            val = field.contents()
++            if val is not None:
++                writer.add_key_value(field.name, val, val_type, sub_type=sub_type)
++                seen_keys.add(field.name)
++
++
++def close_readers(readers: list[gguf.GGUFReader]) -> None:
++    for reader in readers:
++        mmap_obj = getattr(reader.data, "_mmap", None)
++        if mmap_obj is not None:
++            mmap_obj.close()
++
++
++def make_mtp_trim(
++    model_path: Path,
++    counts_paths: list[Path],
++    k: int,
++    out_path: Path,
++    force: bool = False,
++) -> dict[str, Any]:
++    split_paths = resolve_split_paths(model_path)
++    if out_path.resolve() in {p.resolve() for p in split_paths}:
++        raise ValueError(f"Refusing to overwrite input model file: {out_path}")
++    if out_path.exists() and not force:
++        raise FileExistsError(f"Output file already exists (use --force to overwrite): {out_path}")
++
++    readers = [gguf.GGUFReader(p, "r") for p in split_paths]
++    try:
++        primary = readers[0]
++        arch = get_field_data(primary, gguf.Keys.General.ARCHITECTURE)
++        if arch is None:
++            raise ValueError(f"Missing {gguf.Keys.General.ARCHITECTURE} in {split_paths[0]}")
++
++        mtp_idx = find_mtp_layer_index(readers)
++        head_name = f"blk.{mtp_idx}.nextn.shared_head_head.weight"
++
++        existing_names = {t.name for r in readers for t in r.tensors}
++        if head_name in existing_names or "d2t" in existing_names:
++            raise ValueError(f"Input model already contains {head_name} or d2t")
++
++        src_reader, src_tensor = find_source_matrix(readers)
++        n_vocab = int(src_tensor.data.shape[0])
++
++        counts = load_counts(counts_paths)
++        selected_ids = select_token_ids(primary, counts, n_vocab, k)
++
++        # Slice the exact raw rows (already in src_reader.endianess)
++        new_head = np.ascontiguousarray(src_tensor.data[selected_ids])
++        d2t_arr = np.asarray(selected_ids, dtype=np.int64)
++
++        out_path.parent.mkdir(parents=True, exist_ok=True)
++        writer = gguf.GGUFWriter(out_path, arch=arch, endianess=primary.endianess)
++        try:
++            alignment = get_field_data(primary, gguf.Keys.General.ALIGNMENT)
++            if alignment is not None:
++                writer.data_alignment = int(alignment)
++
++            copy_kv_pairs(readers, writer)
++
++            for reader in readers:
++                for tensor in reader.tensors:
++                    writer.add_tensor_info(
++                        tensor.name,
++                        tensor.data.shape,
++                        tensor.data.dtype,
++                        tensor.data.nbytes,
++                        tensor.tensor_type,
++                    )
++
++            writer.add_tensor_info(
++                head_name,
++                new_head.shape,
++                new_head.dtype,
++                new_head.nbytes,
++                src_tensor.tensor_type,
++            )
++            writer.add_tensor_info(
++                "d2t",
++                d2t_arr.shape,
++                d2t_arr.dtype,
++                d2t_arr.nbytes,
++                gguf.GGMLQuantizationType.I64,
++            )
++
++            writer.write_header_to_file()
++            writer.write_kv_data_to_file()
++            writer.write_ti_data_to_file()
++
++            for reader in readers:
++                for tensor in reader.tensors:
++                    writer.write_tensor_data(tensor.data, tensor_endianess=reader.endianess)
++
++            writer.write_tensor_data(new_head, tensor_endianess=src_reader.endianess)
++            writer.write_tensor_data(d2t_arr)
++        finally:
++            writer.close()
++
++        total_count = sum(counts.values())
++        selected_count = sum(counts.get(tid, 0) for tid in selected_ids)
++        coverage = (selected_count / total_count) if total_count > 0 else 0.0
++        new_head_mib = new_head.nbytes / (1024.0 * 1024.0)
++
++        return {
++            "k": k,
++            "coverage": coverage,
++            "selected_count": selected_count,
++            "total_count": total_count,
++            "source_name": src_tensor.name,
++            "source_type": src_tensor.tensor_type.name,
++            "new_head_mib": new_head_mib,
++            "out": out_path,
++        }
++    finally:
++        close_readers(readers)
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description="Create a trimmed-vocabulary MTP head (d2t) GGUF")
++    parser.add_argument("--model", type=Path, required=True, help="Input .gguf path (or -00001-of-0000N.gguf)")
++    parser.add_argument("--counts", type=Path, action="append", required=True, help="Counts JSON from count_tokens.py (repeatable)")
++    parser.add_argument("--k", type=int, required=True, help="Draft vocabulary size K")
++    parser.add_argument("--out", type=Path, required=True, help="Output .gguf path")
++    parser.add_argument("--force", action="store_true", help="Overwrite --out if it already exists")
++    args = parser.parse_args()
++
++    info = make_mtp_trim(args.model, args.counts, args.k, args.out, force=args.force)
++    print(
++        f"K={info['k']} "
++        f"coverage={info['coverage']:.4%} ({info['selected_count']}/{info['total_count']}) "
++        f"source_type={info['source_type']} ({info['source_name']}) "
++        f"new_head_mib={info['new_head_mib']:.2f} "
++        f"out={info['out']}"
++    )
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/mtp-trim/test_make_mtp_trim.py b/tools/mtp-trim/test_make_mtp_trim.py
+new file mode 100644
+index 000000000..95f083917
+--- /dev/null
++++ b/tools/mtp-trim/test_make_mtp_trim.py
+@@ -0,0 +1,311 @@
++from __future__ import annotations
++
++import json
++import sys
++import threading
++from http.server import BaseHTTPRequestHandler, HTTPServer
++from pathlib import Path
++from typing import Any
++
++import numpy as np
++import pytest
++
++_THIS_DIR = Path(__file__).resolve().parent
++_GGUF_PY_DIR = _THIS_DIR.parent.parent / "gguf-py"
++if str(_GGUF_PY_DIR) not in sys.path:
++    sys.path.insert(0, str(_GGUF_PY_DIR))
++if str(_THIS_DIR) not in sys.path:
++    sys.path.insert(0, str(_THIS_DIR))
++
++import gguf  # noqa: E402
++from count_tokens import count_tokens  # noqa: E402
++from make_mtp_trim import close_readers, make_mtp_trim  # noqa: E402
++
++N_EMBD = 64
++N_VOCAB = 300
++
++
++def build_synthetic_gguf(
++    path: Path,
++    head_type: str = "F32",
++    *,
++    include_output: bool = True,
++    split_max_tensors: int = 0,
++    eos_id: int = 10,
++    control_ids: tuple[int, ...] = (250, 299),
++) -> Path:
++    rng = np.random.default_rng(42)
++    writer = gguf.GGUFWriter(path, arch="qwen4exp", split_max_tensors=split_max_tensors)
++    writer.add_name("tiny-qwen4exp")
++    writer.add_embedding_length(N_EMBD)
++    writer.add_vocab_size(N_VOCAB)
++    writer.add_token_list([f"tok_{i}" for i in range(N_VOCAB)])
++
++    token_types = [int(gguf.TokenType.NORMAL)] * N_VOCAB
++    for cid in control_ids:
++        token_types[cid] = int(gguf.TokenType.CONTROL)
++    writer.add_token_types(token_types)
++    writer.add_eos_token_id(eos_id)
++
++    tok_embd = rng.standard_normal((N_VOCAB, N_EMBD), dtype=np.float32)
++    writer.add_tensor("token_embd.weight", tok_embd)
++
++    eh_proj = rng.standard_normal((N_EMBD, 2 * N_EMBD), dtype=np.float32)
++    writer.add_tensor("blk.1.nextn.eh_proj.weight", eh_proj)
++
++    if include_output:
++        head_f32 = rng.standard_normal((N_VOCAB, N_EMBD), dtype=np.float32)
++        if head_type == "F32":
++            writer.add_tensor("output.weight", head_f32)
++        elif head_type == "F16":
++            writer.add_tensor("output.weight", head_f32.astype(np.float16))
++        elif head_type == "Q8_0":
++            qdata = gguf.quants.quantize(head_f32, gguf.GGMLQuantizationType.Q8_0)
++            writer.add_tensor("output.weight", qdata, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
++        else:
++            raise ValueError(f"Unsupported head_type: {head_type}")
++
++    writer.write_header_to_file()
++    writer.write_kv_data_to_file()
++    writer.write_tensors_to_file()
++    writer.close()
++
++    if split_max_tensors > 0:
++        return path.with_name(f"{path.stem}-00001-of-00002.gguf")
++    return path
++
++
++def write_counts_json(path: Path, counts: dict[int, int]) -> Path:
++    payload = {
++        "n_tokens_total": sum(counts.values()),
++        "counts": {str(k): v for k, v in counts.items()},
++    }
++    path.write_text(json.dumps(payload), encoding="utf-8")
++    return path
++
++
++def assert_trimmed_model_valid(
++    in_paths: list[Path],
++    out_path: Path,
++    expected_ids: list[int],
++    expected_head_type: gguf.GGMLQuantizationType,
++    src_tensor_name: str = "output.weight",
++    mtp_layer_idx: int = 1,
++) -> None:
++    in_readers = [gguf.GGUFReader(p, "r") for p in in_paths]
++    out_reader = gguf.GGUFReader(out_path, "r")
++    try:
++        # Check non-split KV pairs are identical
++        expected_kv: dict[str, tuple[list[gguf.GGUFValueType], Any]] = {}
++        for r in in_readers:
++            for key, field in r.fields.items():
++                if key.startswith("GGUF.") or key.startswith("split."):
++                    continue
++                if key not in expected_kv:
++                    expected_kv[key] = (field.types, field.contents())
++
++        for key in out_reader.fields:
++            assert not key.startswith("split."), f"Unexpected split key in output: {key}"
++
++        out_kv = {
++            key: (field.types, field.contents())
++            for key, field in out_reader.fields.items()
++            if not key.startswith("GGUF.")
++        }
++        assert out_kv == expected_kv
++
++        # Check all original tensors are byte-identical
++        in_tensors = {t.name: t for r in in_readers for t in r.tensors}
++        out_tensors = {t.name: t for t in out_reader.tensors}
++
++        for name, orig in in_tensors.items():
++            assert name in out_tensors
++            copied = out_tensors[name]
++            assert copied.tensor_type == orig.tensor_type
++            assert copied.shape.tolist() == orig.shape.tolist()
++            assert copied.data.tobytes() == orig.data.tobytes()
++
++        # Check d2t
++        assert "d2t" in out_tensors
++        d2t = out_tensors["d2t"]
++        assert d2t.tensor_type == gguf.GGMLQuantizationType.I64
++        assert d2t.shape.tolist() == [len(expected_ids)]
++        assert d2t.data.tolist() == expected_ids
++
++        # Check new trimmed head
++        head_name = f"blk.{mtp_layer_idx}.nextn.shared_head_head.weight"
++        assert head_name in out_tensors
++        new_head = out_tensors[head_name]
++        src_tensor = in_tensors[src_tensor_name]
++
++        assert new_head.tensor_type == expected_head_type
++        assert new_head.shape.tolist() == [N_EMBD, len(expected_ids)]
++        assert new_head.data.shape[0] == len(expected_ids)
++
++        for row_idx, tid in enumerate(expected_ids):
++            assert new_head.data[row_idx].tobytes() == src_tensor.data[tid].tobytes()
++    finally:
++        close_readers(in_readers)
++        close_readers([out_reader])
++
++
++@pytest.mark.parametrize(
++    ("head_type", "ggml_type"),
++    [
++        ("F32", gguf.GGMLQuantizationType.F32),
++        ("F16", gguf.GGMLQuantizationType.F16),
++        ("Q8_0", gguf.GGMLQuantizationType.Q8_0),
++    ],
++)
++def test_make_mtp_trim_types_and_tie_break(
++    tmp_path: Path,
++    head_type: str,
++    ggml_type: gguf.GGMLQuantizationType,
++) -> None:
++    model_path = build_synthetic_gguf(tmp_path / f"model_{head_type}.gguf", head_type=head_type)
++
++    # Forced ids: eos=10, controls=(250, 299) -> 3 forced ids.
++    # For K=6, 3 slots remain:
++    # id 50 has count 100, id 40 has count 80, and ids 30, 20, 60 tie at count 50 -> id 20 wins tie!
++    counts_path = write_counts_json(
++        tmp_path / "counts.json",
++        {50: 100, 40: 80, 60: 50, 30: 50, 20: 50, 5: 10},
++    )
++    out_path = tmp_path / f"trimmed_{head_type}.gguf"
++    k = 6
++    expected_ids = sorted([10, 250, 299, 50, 40, 20])
++
++    info = make_mtp_trim(model_path, [counts_path], k=k, out_path=out_path)
++    assert info["k"] == k
++    assert info["source_type"] == head_type
++    assert_trimmed_model_valid([model_path], out_path, expected_ids, ggml_type)
++
++
++def test_make_mtp_trim_split_input_and_multiple_counts(tmp_path: Path) -> None:
++    first_split = build_synthetic_gguf(
++        tmp_path / "split_model.gguf",
++        head_type="F16",
++        split_max_tensors=2,
++    )
++    second_split = tmp_path / "split_model-00002-of-00002.gguf"
++    assert first_split.is_file()
++    assert second_split.is_file()
++
++    # Summed counts: id 7 -> 30+30=60, id 8 -> 55, id 9 -> 10+40=50
++    c1 = write_counts_json(tmp_path / "c1.json", {7: 30, 8: 55, 9: 10})
++    c2 = write_counts_json(tmp_path / "c2.json", {7: 30, 9: 40, 12: 5})
++    out_path = tmp_path / "trimmed_from_split.gguf"
++
++    # Forced: 10, 250, 299. Top 2 remaining: 7 (60), 8 (55).
++    k = 5
++    expected_ids = sorted([7, 8, 10, 250, 299])
++
++    make_mtp_trim(first_split, [c1, c2], k=k, out_path=out_path)
++    assert_trimmed_model_valid(
++        [first_split, second_split],
++        out_path,
++        expected_ids,
++        gguf.GGMLQuantizationType.F16,
++    )
++
++
++def test_make_mtp_trim_fallback_token_embd_and_errors(tmp_path: Path) -> None:
++    model_path = build_synthetic_gguf(tmp_path / "tied.gguf", include_output=False)
++    counts_path = write_counts_json(tmp_path / "counts.json", {0: 10, 1: 5})
++    out_path = tmp_path / "out.gguf"
++
++    # K smaller than forced (3) must fail
++    with pytest.raises(ValueError, match="forced"):
++        make_mtp_trim(model_path, [counts_path], k=2, out_path=out_path)
++
++    # K larger than n_vocab must fail
++    with pytest.raises(ValueError, match="n_vocab"):
++        make_mtp_trim(model_path, [counts_path], k=N_VOCAB + 1, out_path=out_path)
++
++    # Valid run falls back to token_embd.weight
++    expected_ids = sorted([0, 1, 10, 250, 299])
++    make_mtp_trim(model_path, [counts_path], k=5, out_path=out_path)
++    assert_trimmed_model_valid(
++        [model_path],
++        out_path,
++        expected_ids,
++        gguf.GGMLQuantizationType.F32,
++        src_tensor_name="token_embd.weight",
++    )
++
++    # Refuse overwrite without --force, allow with --force
++    with pytest.raises(FileExistsError):
++        make_mtp_trim(model_path, [counts_path], k=5, out_path=out_path, force=False)
++    make_mtp_trim(model_path, [counts_path], k=5, out_path=out_path, force=True)
++
++
++def test_count_tokens_with_stub_server(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
++    requests_seen: list[dict[str, Any]] = []
++
++    class StubHandler(BaseHTTPRequestHandler):
++        def do_POST(self) -> None:  # noqa: N802
++            if self.path != "/tokenize":
++                self.send_response(404)
++                self.end_headers()
++                return
++            length = int(self.headers.get("Content-Length", "0"))
++            body = json.loads(self.rfile.read(length).decode("utf-8"))
++            requests_seen.append({
++                "auth": self.headers.get("Authorization"),
++                "body": body,
++            })
++            # Map each char 'a'..'z' deterministically to token ids 100..125, else 99
++            tokens = [100 + (ord(ch) - ord("a")) if "a" <= ch <= "z" else 99 for ch in body["content"]]
++            resp = json.dumps({"tokens": tokens}).encode("utf-8")
++            self.send_response(200)
++            self.send_header("Content-Type", "application/json")
++            self.send_header("Content-Length", str(len(resp)))
++            self.end_headers()
++            self.wfile.write(resp)
++
++        def log_message(self, format: str, *args: Any) -> None:
++            return
++
++    server = HTTPServer(("127.0.0.1", 0), StubHandler)
++    port = server.server_address[1]
++    thread = threading.Thread(target=server.serve_forever, daemon=True)
++    thread.start()
++
++    try:
++        jsonl_file = tmp_path / "sample.jsonl"
++        jsonl_rows = [
++            {"prompt": "ab", "meta": {"nested": ["bc", 123, None]}},
++            {"only": "a"},
++        ]
++        jsonl_file.write_text("\n".join(json.dumps(r) for r in jsonl_rows) + "\n", encoding="utf-8")
++
++        txt_file = tmp_path / "long.txt"
++        # 35000 chars -> 3 chunks (16000, 16000, 3000)
++        txt_file.write_text("z" * 35000, encoding="utf-8")
++
++        out_json = tmp_path / "counts.json"
++        result = count_tokens(
++            f"http://127.0.0.1:{port}",
++            [jsonl_file, txt_file],
++            out_json,
++            api_key="test-key",
++        )
++
++        # Verify request payloads and chunking
++        assert len(requests_seen) == 6  # "ab", "bc", "a", plus 3 chunks from long.txt
++        for req in requests_seen:
++            assert req["auth"] == "Bearer test-key"
++            assert req["body"]["add_special"] is False
++            assert len(req["body"]["content"]) <= 16000
++
++        saved = json.loads(out_json.read_text(encoding="utf-8"))
++        assert saved == result
++        # 'a' -> 100 (x2), 'b' -> 101 (x2), 'c' -> 102 (x1), 'z' -> 125 (x35000)
++        assert saved["n_tokens_total"] == 35005
++        assert saved["counts"] == {"100": 2, "101": 2, "102": 1, "125": 35000}
++
++        captured = capsys.readouterr()
++        assert "ab" not in captured.out
++    finally:
++        server.shutdown()
++        server.server_close()
+-- 
+2.54.0.windows.1
+

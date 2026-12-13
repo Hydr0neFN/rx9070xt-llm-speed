@@ -1,118 +1,112 @@
 [English](README.md) · **繁體中文**
 
-# local-agent
+# rx9070xt-llm-speed
 
-local-agent 讓 [OpenCode](https://opencode.ai) 寫程式 agent 接本機 LLM，在 repo 的拋棄式副本上做事，做完再跑檢查、稽核有沒有寫到範圍外的檔案。
+這個 repo 記錄 llama.cpp 在一張 AMD Radeon RX 9070 XT（16 GB）上的速度，環境是 Windows 11 + Vulkan。
+從官方 release 開始，每一步只加一項改動，看速度怎麼變。
+patch、原始數據、測速腳本和畫圖腳本都放在這裡。
 
-## 一覽
+**結果（Qwen4-35B-A3B IQ2_XXS，每次生成 512 token，temperature 0）：**
+
+- 單一請求：官方版 129 tok/s，換成我們的 build 和設定，就是 201 tok/s（+56 %）。
+- 4 個請求同時跑：官方版 271 tok/s，我們的是 266 tok/s（-2 %）。
+  只加 draft model 的話，4 個請求時會慢 16 %；我們的 per-lane draft 開關把這段損失幾乎都補回來了。
+
+![速度階梯：官方 llama.cpp 到我們的 build](docs/img/ladder.png)
+
+## 概要
 
 | | |
 |---|---|
-| 問題 | 本機模型寫草稿不花錢，但 agent 可能動到任務範圍外的檔案；跑到一半被切掉的 run，程式其實寫完了，看起來卻像失敗。 |
-| 做了什麼 | 包住 `opencode run` 的 Python 執行器：拋棄式 git 工作副本、shell 白名單、檢查指令、寫入稽核、被 timeout 砍掉的 run 會再檢查一次（rescue），還有批次模式（`bakeoff`）。 |
-| 成果 | 10 題私有寫程式題過 9 題（7 題全過、2 題接近全過），總共 2013 秒；模型是 Qwen4-35B-A3B IQ2_XXS，單張 RX 9070 XT。同一個模型在下面的 harness 修正之前只過 3 題。 |
-| 技術 | Python 3.10+（只用標準函式庫）、OpenCode CLI、llama.cpp `llama-server`（Vulkan）、Windows 11 |
-| 狀態 | 持續開發中（2026-12）。 |
+| GPU | AMD Radeon RX 9070 XT 16 GB（RDNA4），Windows 11，Vulkan |
+| 官方版 | llama.cpp release b13023（commit `7258196bf`），官方 Windows Vulkan build |
+| 我們的版本 | 同一個 commit 加上 [patch](patches/README.md) 0003-0006，用 MSVC 編譯 |
+| 模型 | Qwen4-35B-A3B IQ2_XXS；draft model 是 Qwen4 用的 DFlash2（`--spec-draft-n-max 3`） |
+| 測法 | `llama-server`，`-np 4`，context 98304。8 種負載，正序、反序各跑一輪，每輪重複 2 次，所以每個數字 n = 4。取所有請求加總 tok/s 的中位數。 |
+| 數據 | [results/2026-12-13](results/2026-12-13)（原始 JSONL、server 參數、llama-bench 輸出） |
 
-## 運作方式
+## 這台 PC 的結果（Windows）
 
-```
- task.md + --src repo
-        |
-        v
- [copy] ---> scratch/work  (git baseline, protected files saved)
-        |
-        v
- [opencode run] <--> llama-server (OpenAI-compatible, local GPU)
-        |   shell allowlist, step cap, timeout, stop after first green test
-        v
- [check] --check command + optional verify.py
-        |
-        v
- [audit] files written since start outside scratch
-        |
-        v
- result.json: status, check tail, denied commands, escapes, patch
-```
+數字是所有請求加總的生成 tok/s，4 次的中位數。
 
-工作副本用完就丟。patch 要自己看過再套。
-設定 `LOCAL_AGENT_LOWIL=1` 時，agent 以 Low integrity level 執行，scratch 目錄以外的寫入由 Windows 直接擋掉。
+| 步驟 | 1 個請求 程式碼 | 1 個請求 文章 A | 1 個請求 文章 B | 2 個請求 混合 | 4 個請求 程式碼 | 4 個請求 混合 |
+|---|---|---|---|---|---|---|
+| S：官方 b13023，KV f16 | 128.7 | 128.0 | 127.7 | 93.6 [1] | 271.2 | 266.2 |
+| K：+ KV q5_0、embed table 放 CPU、unified KV | 129.8 | 130.7 | 131.2 | 206.9 | 276.2 | 272.6 |
+| D：K + DFlash2 draft model | 169.8 | 123.8 | 102.8 | 166.1 | 226.8 | 176.2 |
+| N：我們的 build，不用 draft model | 130.6 | 130.3 | 128.7 | 206.1 | 276.1 | 269.9 |
+| B：我們的 build（patch 0003-0005）+ `--spec-busy-max 2` | 204.2 | 151.1 | 117.0 | 196.9 | 255.6 | 254.8 |
+| P：我們的 build（patch 0003-0006），實際使用的設定 | **200.8** | **151.4** | 116.6 | **197.0** | **266.3** | **266.0** |
 
-## 通過率是怎麼拉上來的
+[1] 這格的數字很分散，4 次分別是 94.9、92.3、84.5、200.4 tok/s。
 
-測試集是 10 題私有寫程式題，每題都有公開測試和隱藏測試。
-「接近全過」的定義：run 正常結束、公開測試全過、隱藏測試至少過 90 %。
+各項改動的效果：
 
-| 步驟 | 改了什麼 | 通過（全過 + 接近） | 總時間 |
-|---|---|---|---|
-| 起點 | 輸出上限 3000 tokens | 3 / 10 | |
-| 1 | 輸出上限 16384、context 65536 | 6 / 10（嚴格評分） | |
-| 2 | compaction 預留摘要空間，做摘要時關掉 thinking | 10 / 10（6 + 4） | 4123 s |
-| 3 | 第一次測試全綠後很快停下（目前預設） | 9 / 10（7 + 2） | 2013 s |
+- **KV q5_0 + embed table 放 CPU**：省 VRAM，速度不變。16 GB 才放得下 draft model 和 4 個 98304 context 的 slot。
+- **DFlash2 draft model**（官方版就有）：單一程式碼請求快 32 %。但 4 個請求時會慢 16 % 到 34 %，因為 draft 會吃掉其他請求要用的 GPU 時間。
+- **Patch 0004**（上游 PR 33695）：補上 draft model 需要的特徵。加了之後，程式碼的 draft 接受率從 0.63（官方版）升到 0.84。
+- **Patch 0005，`--spec-busy-max 2`**：同時有超過 2 個 slot 在忙，就不做 draft。
+- **Patch 0006，per-lane draft 開關**：不做 draft 的 slot 也跳過 draft 特徵擷取，4 個請求時再拿回最後 10 tok/s。
+- 文章的 draft 接受率低（文章 B 只有 0.29），這時開 draft 反而比不開慢 9 %。
 
-這幾步之間模型檔都沒換。一開始會失敗，是因為回應被輸出上限截斷，compaction 摘要也沒有空間寫完。
-第 3 步少了一題接近全過，換來總時間減半。
+我們的 build 不開 draft model（N）時，速度和官方版（K）一樣。所以加速來自 patch，跟編譯器無關。
 
-## 速度
+### llama-bench，同一個模型
 
-執行器連的 server，單一串流的 decode 速度如下：
+| Build | KV | pp512 | pp4096 | tg128 |
+|---|---|---|---|---|
+| 官方 b13023 | f16 | 2199.7 [2] | 3546.2 | 133.7 |
+| 官方 b13023 | q5_0 | 3676.9 | 3625.2 | 140.3 |
+| 我們的 | f16 | 3752.2 | 3834.2 | 143.5 |
+| 我們的 | q5_0 | 3687.4 | 3630.2 | 141.4 |
 
-| 環境 | 模型、量化 | tok/s |
-|---|---|---|
-| 本專案：RX 9070 XT 16 GB、Vulkan、開 draft model | Qwen4-35B-A3B IQ2_XXS | 218 |
-| Radeon AI PRO R9700（同一顆 RDNA4 晶片，32 GB）、Vulkan、沒有 draft [1] | Qwen3-30B-A3B Q4_K_M | 183.5 |
-| RTX 5090、CUDA、開 MTP [2] | Qwen4-35B-A3B UD-IQ4_NL | 198 到 239 |
+`-fa 1 -ngl 99 -r 5`。[2] 分開跑兩次都偏低（第二次是 2161.1），原因還沒查。
 
-各列的量化和模型不同，數字只能當大概參考，沒辦法拿來排名。2-bit 量化每個 token 讀的資料量比 4-bit 少。
+## Linux 和 Windows 比較
 
-[1] https://github.com/ggml-org/llama.cpp/discussions/19890
-[2] https://akitaonrails.com/en/2026/12/04/llm-open-source-benchmark-qwen-4-35b-the-new-champion/
+這台 PC 只跑 Windows。Linux 那一列是別人用 RX 9070 XT 測的。
+每一列都是 llama.cpp 的標準 Vulkan 測試：Llama 2 7B Q4_0，`llama-bench -fa 1`。
 
-## 建置與執行
+![Linux 和 Windows 比較，Llama 2 7B Q4_0](docs/img/linux-vs-windows.png)
 
-需求：Windows 10 或 11、Python 3.10+、Git、OpenCode CLI（`npm install -g opencode-ai`，或設定 `OPENCODE_BIN`），以及 `llama-server` 這類 OpenAI 相容 server。
+| 系統 | OS | Build | pp512 | tg128 | 來源 |
+|---|---|---|---|---|---|
+| RX 9070 XT，這台 PC | Windows 11 | b13023，Vulkan | 4618.70 | 151.76 | 本 repo，[std7b-raw.txt](results/2026-12-13/std7b-raw.txt) |
+| RX 9070 XT，daniandtheweb | Linux（RADV） | Vulkan | 6544.69 | 143.74 | [llama.cpp discussion 10879](https://github.com/ggml-org/llama.cpp/discussions/10879)，2026-12-01 |
+| Radeon AI PRO R9700，KaiFelixBennett | Windows 11 | b12170，Vulkan | 4484.09 | 131.16 | [llama.cpp discussion 10879](https://github.com/ggml-org/llama.cpp/discussions/10879) |
 
-```
-python local_agent.py run --no-lq --endpoint http://127.0.0.1:8080/v1 \
-    --src path/to/repo --prompt-file task.md --job demo \
-    --check "python -m pytest -q"
-```
+處理 prompt（pp512）時，Linux RADV 快 42 %。生成（tg128）則是這台 PC 比 Linux 那列快 6 %。
+各列的驅動、build、測試日期和 GPU 調校都不同，只能看出大概範圍，不算對照實驗。
+關掉 flash attention 時，這台 PC 是 pp512 4365.78、tg128 146.48。
 
-`run` 的其他選項：`--setup`、`--verify`、`--results-dir`、`--protect`（job 不能改的檔案）、`--scratch-root`、`--keep`、`--timeout`（秒，預設 900）。
-`print-config --port N` 會印出 OpenCode 設定。`bakeoff --jobs DIR --results-dir DIR` 會跑每個 `DIR/*/job.json`，寫出 `bakeoff.json` 和 `bakeoff.md`。
+## 我們的改動
 
-沒加 `--no-lq` 時，執行器會從 `LQ_BIN` 或腳本目錄載入選用的 `lq_common`、`lq_queue`、`lq_server` 模組，用來啟動本機 server 和排隊。這些模組不在這個 repo 裡。
+patch 放在 [patches/](patches/README.md)，每個 patch 都註明上游來源。
+0001 和 0002 是實驗用的，所有數據都沒用到這兩個 patch。
 
-測試：
+## 自己重跑
 
-```
-python -m pytest -q -p no:cacheprovider tests
-```
+1. 編譯我們的 server：步驟見 [patches/README.md](patches/README.md)。
+2. 跑測速階梯（大約 30 分鐘）：
+   ```
+   python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model QWEN4.gguf --draft DFLASH2.gguf --out results/NEW --no-guard
+   ```
+3. 畫圖：`python plots/plot_bench.py results/NEW`。
 
-## 設定
+prompt 放在 [bench/prompts.json](bench/prompts.json)。
 
-| 變數 | 作用 |
-|---|---|
-| `LOCAL_AGENT_LOWIL=1` | agent 以 Low integrity level 執行（見 `run --help`） |
-| `LOCAL_AGENT_MAX_STEPS` | 每個 job 的模型步數上限（預設 40） |
-| `LOCAL_AGENT_OPTS` | 額外模型選項，JSON 物件 |
-| `LOCAL_AGENT_OC_FIX=0` | 關掉 compaction 設定 |
-| `LOCAL_AGENT_RESCUE=0` | 關掉 rescue：被 timeout 切掉的 run 不再檢查 |
-| `LOCAL_AGENT_WATCH` | 稽核根目錄，用 `os.pathsep` 分隔（取代預設值） |
-| `LOCAL_AGENT_AUDIT_EXCLUDE` | 稽核額外略過的路徑 |
-| `LOCAL_AGENT_LOG`、`LOCAL_AGENT_APPROVALS` | log 和核准紀錄檔的路徑 |
-| `OPENCODE_BIN` | OpenCode 執行檔路徑 |
+## 限制
 
-機器專屬設定放在腳本旁邊的 `local_agent.site.json`（選用，範例見 `local_agent.site.example.json`）：`scratch_root`、`watch_roots`、`always_check`、`app_writer_globs`。
-不認得的 key 或格式錯的值會直接報錯。run 期間 site 檔被改、被刪或被換成連結，稽核都會記下來。
+- 只有一台 PC、一張 GPU。所有數據都是用同一組 GPU 調校測的：電壓 -60 mV、功耗上限 -30 %、VRAM 2800 MHz fast timing。
+- 官方 release 用 Clang 編譯，我們的 build 用 MSVC 19.44。
+- 開 draft model 時，速度要看內容：程式碼的 draft 接受率高，文章低。
+- 每個請求都是 temperature 0、512 token。回答更長或有取樣時，數字可能會變。
 
-## 限制與未解項目
+## 其他內容
 
-- shell 白名單和寫入稽核只多一層防線，算不上沙箱。agent 自己寫的腳本可以執行任何程式碼。真正擋得住的是 Low integrity level 模式。
-- 稽核比對的是修改時間。在稽核路徑下建 junction，或把檔案時間改回去，都可能漏掉。
-- 這個通過率只是 10 題私有題跑出來的結果，不能跟 SWE-bench 或 Aider polyglot 的分數比。
-- `run` 和 `bakeoff` 只支援 Windows。
+`local_agent.py` 是搭配這個 server 使用的 coding agent harness。它在 10 個私人任務上的通過率只是 smoke test，不能拿來當 benchmark 比。
+詳見 [docs/harness.md](docs/harness.md)。
 
 ## 授權
 
-MIT，見 `LICENSE`。
+MIT，見 `LICENSE`。從上游 PR 拿來的 patch，都保留原作者署名。

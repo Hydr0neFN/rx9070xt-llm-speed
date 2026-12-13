@@ -1,0 +1,68 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index a842c452c..d443be7b9 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1221,6 +1221,11 @@ public:
+             if (i_batch_beg[seq_id] < 0) {
+                 continue;
+             }
++            // a sequence that does not draft also skips the feature injection: one drafter decode per sequence and step
++            // the draft can jump over the position gap, drafts are weaker until the sequence has history again
++            if (seq_id < (llama_seq_id) skip_catchup.size() && skip_catchup[seq_id]) {
++                continue;
++            }
+             const int32_t n_rows = i_batch_end[seq_id] - i_batch_beg[seq_id] + 1;
+ 
+             // an M-RoPE image pins all its rows to one position, so a windowed draft
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 990db5771..f639d6e31 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3845,7 +3845,7 @@ private:
+             }
+         });
+         const int32_t n_busy_max = params_base.speculative.n_busy_max;
+-        const bool spec_allowed = n_busy_max <= 0 || n_busy <= n_busy_max;
++        const bool spec_allowed_auto = n_busy_max <= 0 || n_busy <= n_busy_max;
+ 
+         // determine which slots are generating and drafting
+         iterate(slots, [&](server_slot & slot) {
+@@ -3872,6 +3872,10 @@ private:
+                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+ 
++                // the request can override the busy rule
++                const int32_t spec_draft   = slot.task->params.spec_draft;
++                const bool    spec_allowed = spec_draft < 0 ? spec_allowed_auto : spec_draft > 0;
++
+                 // a draft that is already in flight finishes normally
+                 const int n_draft_max = (spec_allowed || !slot.spec_draft.empty()) ? slot.get_n_draft_max() : 0;
+ 
+diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
+index e111e983d..c5fe2969b 100644
+--- a/tools/server/server-schema.cpp
++++ b/tools/server/server-schema.cpp
+@@ -197,6 +197,10 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
+     // Speculative decoding params
+     //
+ 
++    add((new field_num("speculative.draft", params.spec_draft))
++        ->set_hard_limits(-1, 1)
++        ->set_desc("Speculative drafting for this request: -1 = follow --spec-busy-max, 0 = never, 1 = always"));
++
+     // TODO: to keep things simple, we disable speculative parameter adjustments for now
+ #if 0
+     // TODO: for now, be able to adjust only the draft-model based speculative parameters
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 865b4c94c..02940cfee 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -75,6 +75,8 @@ struct server_control_response {
+ };
+ 
+ struct task_params {
++    int32_t spec_draft   = -1; // speculative drafting for this request: -1 = follow --spec-busy-max, 0 = never, 1 = always
++
+     bool stream          = false;
+     bool include_usage   = false;
+     bool cache_prompt    = true; // remember the prompt to avoid reprocessing all prompt

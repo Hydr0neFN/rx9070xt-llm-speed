@@ -1,0 +1,29 @@
+[
+ {
+  "label": "RX 9070 XT (this PC)",
+  "os": "Windows",
+  "gpu": "RX 9070 XT",
+  "build": "b13023 (7258196bf), Vulkan",
+  "tg128": 151.76,
+  "pp512": 4618.7,
+  "source": "this repo, llama-bench -fa 1 -r 5, 2026-12-13"
+ },
+ {
+  "label": "RX 9070 XT (daniandtheweb)",
+  "os": "Linux",
+  "gpu": "RX 9070 XT",
+  "build": "RADV, Vulkan",
+  "tg128": 143.74,
+  "pp512": 6544.69,
+  "source": "github.com/ggml-org/llama.cpp/discussions/10879 (2026-12-01)"
+ },
+ {
+  "label": "R9700 (KaiFelixBennett)",
+  "os": "Windows",
+  "gpu": "Radeon AI PRO R9700",
+  "build": "b12170, Vulkan",
+  "tg128": 131.16,
+  "pp512": 4484.09,
+  "source": "github.com/ggml-org/llama.cpp/discussions/10879"
+ }
+]

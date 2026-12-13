@@ -1,0 +1,297 @@
+From dee56a46ed23770e15f170d89e0045b15891d063 Mon Sep 17 00:00:00 2001
+From: spranab <8328281+spranab@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:03:00 -0600
+Subject: [PATCH 5/5] server : add --spec-busy-max to pause speculative
+ drafting on busy servers
+
+Assisted-by: Claude Opus 5.5
+---
+ common/arg.cpp                              | 10 +++++
+ common/common.h                             |  2 +
+ common/speculative.cpp                      | 44 ++++++++++++++++++++-
+ common/speculative.h                        |  4 ++
+ docs/speculative.md                         |  5 +++
+ tools/server/server-context.cpp             | 22 ++++++++++-
+ tools/server/tests/unit/test_speculative.py | 35 ++++++++++++++++
+ tools/server/tests/utils.py                 |  3 ++
+ 8 files changed, 122 insertions(+), 3 deletions(-)
+
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 7b9db4263..9a891b290 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -4219,6 +4219,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+         }
+     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE"));
+ 
++    add_opt(common_arg(
++        {"--spec-busy-max"}, "N",
++        string_format("start new speculative drafts only while at most N slots are busy, 0 = no limit (default: %d)", params.speculative.n_busy_max),
++        [](common_params & params, int value) {
++            if (value < 0) {
++                throw std::invalid_argument("invalid value");
++            }
++            params.speculative.n_busy_max = value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_BUSY_MAX"));
+     add_opt(common_arg(
+         {"--spec-draft-n-max"}, "N",
+         string_format("number of tokens to draft for speculative decoding (default: %d)", params.speculative.draft.n_max),
+diff --git a/common/common.h b/common/common.h
+index e5f4fb2af..bb780e071 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -407,6 +407,8 @@ struct common_params_speculative {
+ 
+     common_params_speculative_ngram_cache ngram_cache;
+ 
++    int32_t n_busy_max = 0; // start new drafts only while at most this many slots are busy (0 = no limit)
++
+     bool has_dft() const {
+         return !draft.mparams.empty();
+     }
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index bf815048b..a842c452c 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -194,6 +194,8 @@ struct common_speculative_impl {
+ 
+     std::vector<size_t> n_acc_tokens_per_pos; // number of tokens accepted per draft position.
+ 
++    std::vector<uint8_t> skip_catchup; // per seq, copied from the draft params before each process() call
++
+     // TODO: track performance of most recent calls
+     const bool gen_perf = true; // whether to generate performance stats.
+ 
+@@ -2128,6 +2130,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+ 
+         const size_t row_bytes = (size_t) n_embd * sizeof(float);
+ 
++        auto skipped = [&](llama_seq_id s) {
++            return !chain_heads && s < (llama_seq_id) skip_catchup.size() && skip_catchup[s];
++        };
++
+         // if kv is shared with target (e.g Gemma4), then we can skip this catch-up decode
+         if (!is_mem_shared) {
+             batch.clear();
+@@ -2141,7 +2147,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+             if (dev_rows) {
+                 GGML_ASSERT(n_tokens <= n_batch_tgt && "the target batch exceeds the h_nextn device buffer");
+                 for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+-                    if (i_batch_beg[seq_id] >= 0) {
++                    if (i_batch_beg[seq_id] >= 0 && !skipped(seq_id)) {
+                         llama_set_embeddings_nextn_rows(ctx_tgt, n_batch_tgt + seq_id, 1, pending_h[seq_id].data());
+                     }
+                 }
+@@ -2154,6 +2160,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+ 
+                 const llama_seq_id seq_id = t.seq_id;
+ 
++                if (skipped(seq_id)) {
++                    continue;
++                }
++
+                 // vision tokens carry an embedding instead of an id
+                 const int32_t idx = t.id != LLAMA_TOKEN_NULL
+                     ? batch.add(t.id, t.pos[0], seq_id, false)
+@@ -2173,8 +2183,20 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+ 
+             auto * mem_dft = llama_get_memory(ctx_dft);
+ 
++            // a skipped catch-up leaves a position gap in the drafter memory, and the batch must continue at pos_max + 1
++            // clear such a sequence, so it starts again (drafts are weaker until it has history again)
++            for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) {
++                if (i_batch_beg[s] < 0 || skipped(s)) {
++                    continue;
++                }
++                const llama_pos p_max = llama_memory_seq_pos_max(mem_dft, s);
++                if (p_max >= 0 && p_max < batch_in.tokens[i_batch_beg[s]].pos[0] - 1) {
++                    llama_memory_seq_rm(mem_dft, s, -1, -1);
++                }
++            }
++
+             bool ok = true;
+-            for (int head = 0; head < n_mtp_layers; ++head) {
++            for (int head = 0; head < n_mtp_layers && batch.size() > 0; ++head) {
+                 if (chain_heads) {
+                     // ref: https://github.com/ggml-org/llama.cpp/pull/24340/changes#r3413498544
+                     for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+@@ -2208,6 +2230,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                 continue;
+             }
+ 
++            // a skipped sequence does not draft in this step, so accept() does not read its rows
++            if (skipped(seq_id)) {
++                continue;
++            }
++
+             const int32_t n_rows = i_batch_end[seq_id] - i_batch_beg[seq_id] + 1;
+             if (is_mem_shared && !batch_in.tokens[i_batch_end[seq_id]].output) {
+                 verify_h_rows[seq_id] = 0;
+@@ -2277,6 +2304,15 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                 common_sampler_reset(smpls[seq_id].get());
+             }
+ 
++            // a skipped catch-up can leave a position gap, see process()
++            if (!is_mem_shared) {
++                auto * mem_dft = llama_get_memory(ctx_dft);
++                const llama_pos p_max = llama_memory_seq_pos_max(mem_dft, seq_id);
++                if (p_max >= 0 && p_max < dp.pos0 - 1) {
++                    llama_memory_seq_rm(mem_dft, seq_id, -1, -1);
++                }
++            }
++
+             const int32_t idx = batch.add(dp.id_last, dp.pos0, seq_id, true);
+             batch.set_embd_state(idx, { pending_h[seq_id].data(), 1, (size_t) n_embd });
+ 
+@@ -3557,6 +3593,10 @@ bool common_speculative_process(common_speculative * spec, const common_batch &
+     }
+ 
+     for (auto & impl : spec->impls) {
++        impl->skip_catchup.resize(spec->dparams.size());
++        for (size_t s = 0; s < spec->dparams.size(); ++s) {
++            impl->skip_catchup[s] = spec->dparams[s].skip_catchup;
++        }
+         result = result && impl->process(batch);
+     }
+ 
+diff --git a/common/speculative.h b/common/speculative.h
+index 949114f35..5c1fafc19 100644
+--- a/common/speculative.h
++++ b/common/speculative.h
+@@ -79,6 +79,10 @@ struct common_speculative_draft_params {
+     // the target's temp and seed, read only when the drafter samples probabilistically
+     float    temp = 1.0f;
+     uint32_t seed = LLAMA_DEFAULT_SEED;
++
++    // skip the drafter catch-up for this sequence in the next process() call
++    // set by the caller, draft() does not reset it
++    bool skip_catchup = false;
+ };
+ 
+ common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);
+diff --git a/docs/speculative.md b/docs/speculative.md
+index 117842427..c896f7d55 100644
+--- a/docs/speculative.md
++++ b/docs/speculative.md
+@@ -319,8 +319,13 @@ Use exactly one of these options:
+                                         (env: LLAMA_ARG_SPEC_TYPE)
+ --spec-default                          use default speculative decoding config
+                                         (enables ngram-mod)
++--spec-busy-max N                       start new speculative drafts only while at most N slots are busy, 0 =
++                                        no limit (default: 0)
++                                        (env: LLAMA_ARG_SPEC_BUSY_MAX)
+ ```
+ 
++`--spec-busy-max` (server only) trades drafting for batching. With several busy slots, each decode step already processes one token per slot, so a draft adds less. On a MoE model each drafted token also loads its own experts, so drafting can lower the total throughput. With `--spec-busy-max 2`, a slot drafts while at most 2 slots are busy. While more slots are busy, a slot that does not draft also skips the MTP drafter catch-up.
++
+ ### Draft Model Parameters
+ 
+ ```
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 85eb49e13..990db5771 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3833,6 +3833,20 @@ private:
+         std::vector<server_slot *> generating;
+         std::vector<server_slot *> drafting;
+ 
++        // with --spec-busy-max, start new drafts only while few slots are busy: on a busy server the slots already
++        // fill the batch, and on a MoE each drafted token loads its own experts, so drafting costs throughput there
++        int n_busy = 0;
++        iterate(slots, [&](server_slot & slot) {
++            if (slot.is_processing()) {
++                n_busy++;
++            }
++            if (spec) {
++                common_speculative_get_draft_params(spec.get(), slot.id).skip_catchup = false;
++            }
++        });
++        const int32_t n_busy_max = params_base.speculative.n_busy_max;
++        const bool spec_allowed = n_busy_max <= 0 || n_busy <= n_busy_max;
++
+         // determine which slots are generating and drafting
+         iterate(slots, [&](server_slot & slot) {
+             if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
+@@ -3858,7 +3872,13 @@ private:
+                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+ 
+-                const int n_draft_max = slot.get_n_draft_max();
++                // a draft that is already in flight finishes normally
++                const int n_draft_max = (spec_allowed || !slot.spec_draft.empty()) ? slot.get_n_draft_max() : 0;
++
++                // a slot that does not draft while busy also skips the drafter catch-up
++                if (!spec_allowed && n_draft_max <= 0 && slot.spec_draft.empty()) {
++                    common_speculative_get_draft_params(spec.get(), slot.id).skip_catchup = true;
++                }
+ 
+                 if (n_draft_max > 0) {
+                     GGML_ASSERT(slot.can_speculate());
+diff --git a/tools/server/tests/unit/test_speculative.py b/tools/server/tests/unit/test_speculative.py
+index 82e97f5d0..1cffae808 100644
+--- a/tools/server/tests/unit/test_speculative.py
++++ b/tools/server/tests/unit/test_speculative.py
+@@ -283,3 +283,38 @@ def test_mtp_draft_matches_target():
+     assert res.status_code == 200
+     assert res.body["timings"]["draft_n"] > 0
+     assert res.body["tokens"] == tokens_no_draft
++
++
++def test_mtp_busy_max_matches_target():
++    # with --spec-busy-max 1 two parallel requests do not draft and skip the drafter catch-up
++    # the long request drafts again when the short one is done, greedy tokens must still match the target
++    global server
++    server = ServerPreset.small_test()
++    server.n_slots = 2
++    prompt = "<|im_start|>user\nList three colors.<|im_end|>\n<|im_start|>assistant\n"
++    req_long  = {"prompt": prompt, "n_predict": 64, "temperature": 0.0, "top_k": 1, "return_tokens": True}
++    req_short = {"prompt": prompt, "n_predict": 8,  "temperature": 0.0, "top_k": 1, "return_tokens": True}
++
++    server.start()
++    res = server.make_request("POST", "/completion", data=req_long)
++    assert res.status_code == 200
++    tokens_no_draft = res.body["tokens"]
++    server.stop()
++
++    server.spec_type = "draft-mtp"
++    server.spec_busy_max = 1
++    server.start()
++    results = parallel_function_calls([
++        (server.make_request, ("POST", "/completion", req_long)),
++        (server.make_request, ("POST", "/completion", req_short)),
++    ])
++    for res in results:
++        assert res.status_code == 200
++    assert results[0].body["tokens"] == tokens_no_draft
++    assert results[1].body["tokens"] == tokens_no_draft[:8]
++
++    # a request alone on the server drafts as usual
++    res = server.make_request("POST", "/completion", data=req_long)
++    assert res.status_code == 200
++    assert res.body["timings"]["draft_n"] > 0
++    assert res.body["tokens"] == tokens_no_draft
+diff --git a/tools/server/tests/utils.py b/tools/server/tests/utils.py
+index ff7158362..17c802fe6 100644
+--- a/tools/server/tests/utils.py
++++ b/tools/server/tests/utils.py
+@@ -112,6 +112,7 @@ class ServerProcess:
+     spec_draft_n_max: int | None = None
+     spec_draft_n_ubatch: int | None = None
+     spec_draft_n_gpu_layer: int | None = None
++    spec_busy_max: int | None = None
+     spec_synth_len: float | None = None
+     spec_synth_rates: List[float] | None = None
+     no_ui: bool | None = None
+@@ -283,6 +284,8 @@ class ServerProcess:
+             server_args.extend(["--spec-draft-n-ubatch", self.spec_draft_n_ubatch])
+         if self.spec_draft_n_gpu_layer:
+             server_args.extend(["--spec-draft-ngl", self.spec_draft_n_gpu_layer])
++        if self.spec_busy_max is not None:
++            server_args.extend(["--spec-busy-max", self.spec_busy_max])
+         if self.spec_synth_len is not None:
+             server_args.extend(["--spec-synth-len", self.spec_synth_len])
+         if self.spec_synth_rates is not None:
+-- 
+2.54.0.windows.1
+
