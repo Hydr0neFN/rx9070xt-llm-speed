@@ -1,0 +1,23 @@
+{
+  "scratch_root": "~/.cache/local-agent-scratch",
+  "watch_roots": [
+    {
+      "path": "~/projects",
+      "ignore": [
+        ".git"
+      ]
+    },
+    {
+      "path": "D:/models-and-tools",
+      "exclude": [
+        "models"
+      ]
+    }
+  ],
+  "always_check": [
+    "REFERENCE.md"
+  ],
+  "app_writer_globs": [
+    "Documents/SomeApp-*/Logs"
+  ]
+}
