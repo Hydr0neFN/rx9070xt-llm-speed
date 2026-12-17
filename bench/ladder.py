@@ -8,8 +8,8 @@ usage: python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model GGUF
 Cells (same model, same prompts from bench/prompts.json, 512 tokens, temp 0, no prompt cache):
  S stock, plain flags, KV f16, no draft | K + KV q5_0, embed table on CPU, unified KV | D K + DFlash2 draft (n-max 3)
  N our build, no draft | B specbusy build + --spec-busy-max 2 | P our build (per-lane draft switch) + --spec-busy-max 2
- Q P with --spec-draft-n-max 4 --spec-busy-max 4 (added 2026-12-17). Pick cells with --cells (for example --cells PQ).
-Passes: SKDNBP, then reversed; 2 reps of 8 loads per pass. Then llama-bench on stock and our build, KV f16 and q5_0.
+ Q P with --spec-draft-n-max 4 --spec-busy-max 4. Pick cells with --cells (for example --cells PQ).
+Passes: the chosen cells (default SKDNBPQ), then reversed; 2 reps of 8 loads per pass. Then llama-bench on stock and our build, KV f16 and q5_0.
 Writes raw.jsonl (renamed ladder.jsonl in results/), bench.jsonl, meta.json, summary.txt, DONE."""
 import argparse
 import sys, os, json, time, subprocess, socket, statistics, threading, hashlib, urllib.request, ast, traceback

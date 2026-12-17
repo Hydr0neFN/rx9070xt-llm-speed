@@ -1,9 +1,9 @@
 {
- "started": "2026-12-17 11:47:39",
+ "started": "2026-12-17 12:16:54",
  "cells": {
   "S": {
-   "exe": "llama-server.exe",
-   "version": "version: 1.1.1-dev (build 6, commit dee56a46e) | built with MSVC 19.44.35228.0 for Windows AMD64",
+   "exe": "stock/llama-server.exe",
+   "version": "version: 1.1.1-dev (build 13023, commit 7258196bf) | built with Clang 22.1.8 for Windows x86_64",
    "args": [
     "-m",
     "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
@@ -27,8 +27,8 @@
    "env": {}
   },
   "K": {
-   "exe": "llama-server.exe",
-   "version": "version: 1.1.1-dev (build 6, commit dee56a46e) | built with MSVC 19.44.35228.0 for Windows AMD64",
+   "exe": "stock/llama-server.exe",
+   "version": "version: 1.1.1-dev (build 13023, commit 7258196bf) | built with Clang 22.1.8 for Windows x86_64",
    "args": [
     "-m",
     "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
@@ -65,8 +65,8 @@
    }
   },
   "D": {
-   "exe": "llama-server.exe",
-   "version": "version: 1.1.1-dev (build 6, commit dee56a46e) | built with MSVC 19.44.35228.0 for Windows AMD64",
+   "exe": "stock/llama-server.exe",
+   "version": "version: 1.1.1-dev (build 13023, commit 7258196bf) | built with Clang 22.1.8 for Windows x86_64",
    "args": [
     "-m",
     "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
@@ -109,7 +109,7 @@
    }
   },
   "N": {
-   "exe": "llama-server.exe",
+   "exe": "ours/llama-server.exe",
    "version": "version: 1.1.1-dev (build 6, commit dee56a46e) | built with MSVC 19.44.35228.0 for Windows AMD64",
    "args": [
     "-m",
@@ -147,7 +147,7 @@
    }
   },
   "B": {
-   "exe": "llama-server.exe",
+   "exe": "specbusy/llama-server.exe",
    "version": "version: 1.1.1-dev (build 6, commit dee56a46e) | built with MSVC 19.44.35228.0 for Windows AMD64",
    "args": [
     "-m",
@@ -193,7 +193,7 @@
    }
   },
   "P": {
-   "exe": "llama-server.exe",
+   "exe": "ours/llama-server.exe",
    "version": "version: 1.1.1-dev (build 6, commit dee56a46e) | built with MSVC 19.44.35228.0 for Windows AMD64",
    "args": [
     "-m",
@@ -239,7 +239,7 @@
    }
   },
   "Q": {
-   "exe": "llama-server.exe",
+   "exe": "ours/llama-server.exe",
    "version": "version: 1.1.1-dev (build 6, commit dee56a46e) | built with MSVC 19.44.35228.0 for Windows AMD64",
    "args": [
     "-m",
@@ -299,12 +299,22 @@
  "reps": 2,
  "passes": [
   [
+   "S",
+   "K",
+   "D",
+   "N",
+   "B",
    "P",
    "Q"
   ],
   [
    "Q",
-   "P"
+   "P",
+   "B",
+   "N",
+   "D",
+   "K",
+   "S"
   ]
  ]
 }

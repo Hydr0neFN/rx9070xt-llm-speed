@@ -8,15 +8,12 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
 
 **Result (Qwen4-35B-A3B IQ2_XXS, 512 generated tokens, temperature 0):**
 
-- 1 request: stock 129 tok/s, our build and settings 201 tok/s (+56 %).
-- 4 parallel requests: stock 271 tok/s, ours 266 tok/s (-2 %).
-  The draft model alone costs 16 % at 4 requests. Our per-lane draft switch removes most of that cost.
+- 1 request: stock 130 tok/s, our build and settings (row P) 205 tok/s (+58 %).
+- 4 parallel requests: stock 288 tok/s, ours 277 tok/s (-4 %).
+  The draft model alone costs 28 % at 4 requests. Our per-lane draft switch removes most of that cost.
+- A longer draft (4 tokens) with drafting at all 4 requests (row Q) is slower than row P on all 8 loads.
 
 ![Speed ladder: stock llama.cpp to our build](docs/img/ladder.png)
-
-**Update 2026-12-17:** the live settings now draft 4 tokens and keep drafting at 4 requests (`--spec-draft-n-max 4 --spec-busy-max 4`). In one run on the same build this is +4 % to +45 % faster than row P. The ladder chart above is from 2026-12-13. Details: [Update 2026-12-17](#update-2026-12-17-draft-length-4-drafting-at-4-requests).
-
-![Row P against row Q, 2026-12-17](docs/img/draft4.png)
 
 ## At a glance
 
@@ -25,9 +22,9 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
 | GPU | AMD Radeon RX 9070 XT 16 GB (RDNA4), Windows 11, Vulkan |
 | Stock | llama.cpp release b13023 (commit `7258196bf`), official Windows Vulkan build |
 | Ours | the same commit + [patches](patches/README.md) 0003-0006, built with MSVC |
-| Model | Qwen4-35B-A3B IQ2_XXS; draft model DFlash2 for Qwen4 (`--spec-draft-n-max 3`; 4 since 2026-12-17, see the update below) |
+| Model | Qwen4-35B-A3B IQ2_XXS; draft model DFlash2 for Qwen4 (`--spec-draft-n-max 3`; row Q: 4) |
 | Method | `llama-server`, `-np 4`, context 98304. 8 loads, 2 passes in opposite order, 2 repeats each: n = 4 per value. Median of the summed tok/s of all requests. |
-| Data | [results/2026-12-13](results/2026-12-13) (raw JSONL, server arguments, llama-bench output) |
+| Data | [results/2026-12-17](results/2026-12-17) (raw JSONL, server arguments, llama-bench output) |
 
 ## Results on this PC (Windows)
 
@@ -35,23 +32,25 @@ Generated tok/s, all requests together, median of 4 runs.
 
 | Step | 1 req. code | 1 req. prose A | 1 req. prose B | 2 req. mixed | 4 req. code | 4 req. mixed |
 |---|---|---|---|---|---|---|
-| S: stock b13023, KV f16 | 128.7 | 128.0 | 127.7 | 93.6 [1] | 271.2 | 266.2 |
-| K: + KV q5_0, embed table on CPU, unified KV | 129.8 | 130.7 | 131.2 | 206.9 | 276.2 | 272.6 |
-| D: K + DFlash2 draft model | 169.8 | 123.8 | 102.8 | 166.1 | 226.8 | 176.2 |
-| N: our build, no draft model | 130.6 | 130.3 | 128.7 | 206.1 | 276.1 | 269.9 |
-| B: our build (patches 0003-0005) + `--spec-busy-max 2` | 204.2 | 151.1 | 117.0 | 196.9 | 255.6 | 254.8 |
-| P: our build (patches 0003-0006), live settings until 2026-12-16 | **200.8** | **151.4** | 116.6 | **197.0** | **266.3** | **266.0** |
+| S: stock b13023, KV f16 | 129.9 | 130.7 | 129.5 | 91.6 [1] | 288.0 | 282.9 |
+| K: + KV q5_0, embed table on CPU, unified KV | 128.6 | 129.8 | 128.8 | 203.3 | 286.7 | 280.5 |
+| D: K + DFlash2 draft model | 172.8 | 126.8 | 106.1 | 166.9 | 206.2 | 167.3 |
+| N: our build, no draft model | 128.8 | 129.7 | 129.2 | 203.4 | 285.8 | 279.8 |
+| B: our build (patches 0003-0005) + `--spec-busy-max 2` | 203.3 | 156.8 | 121.3 | 202.4 | 266.6 | 263.9 |
+| P: our build (patches 0003-0006) + `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
+| Q: P with `--spec-draft-n-max 4 --spec-busy-max 4` | 199.1 | 137.4 | 102.4 | 170.1 | 270.9 | 183.2 |
 
-[1] High spread: the 4 runs gave 94.9, 92.3, 84.5, 200.4 tok/s.
+[1] Stock with KV f16 gave 90.6 to 92.7 tok/s in all 4 runs at 2 requests. Row K (unified KV) gives 203. Not investigated.
 
 What each change does:
 
 - **KV q5_0 + embed table on CPU** frees VRAM. Speed stays the same. With 16 GB this lets the draft model and 4 slots of 98304 context fit.
-- **DFlash2 draft model** (stock) gives +32 % for 1 code request. It costs 16 % to 34 % with 4 requests, because drafting uses GPU time that the other requests need.
+- **DFlash2 draft model** (stock) gives +34 % for 1 code request. It costs 28 % to 40 % with 4 requests, because drafting uses GPU time that the other requests need.
 - **Patch 0004** (upstream PR 33695) gives the draft model the features it expects. With it, draft acceptance on code goes from 0.63 (stock) to 0.84.
 - **Patch 0005, `--spec-busy-max 2`** stops drafting when more than 2 slots are busy.
-- **Patch 0006, per-lane draft switch** lets a slot that does not draft also skip the draft feature capture. This gives back the last 10 tok/s at 4 requests.
-- Prose has low draft acceptance (0.29 for prose B). There, drafting is 9 % slower than no draft.
+- **Patch 0006, per-lane draft switch** lets a slot that does not draft also skip the draft feature capture. This gives back 11 to 14 tok/s at 4 requests.
+- Prose has low draft acceptance (0.29 for prose B). There, drafting is 7 % slower than no draft.
+- **Draft length 4 and drafting at all 4 slots (row Q)** is 2 % to 34 % slower than row P. Acceptance per draft token drops (code: 0.84 to 0.78; prose B: 0.29 to 0.23). At 3 and 4 requests the extra draft work takes GPU time from the other requests.
 
 Our build without a draft model (N) has the same speed as stock (K). So the gain comes from the patches, not from the compiler.
 
@@ -59,36 +58,12 @@ Our build without a draft model (N) has the same speed as stock (K). So the gain
 
 | Build | KV | pp512 | pp4096 | tg128 |
 |---|---|---|---|---|
-| stock b13023 | f16 | 2199.7 [2] | 3546.2 | 133.7 |
-| stock b13023 | q5_0 | 3676.9 | 3625.2 | 140.3 |
-| ours | f16 | 3752.2 | 3834.2 | 143.5 |
-| ours | q5_0 | 3687.4 | 3630.2 | 141.4 |
+| stock b13023 | f16 | 2189.1 [2] | 3560.2 | 136.5 |
+| stock b13023 | q5_0 | 3708.5 | 3645.5 | 143.4 |
+| ours | f16 | 3772.3 | 3864.2 | 146.7 |
+| ours | q5_0 | 3714.1 | 3650.9 | 144.7 |
 
-`-fa 1 -ngl 99 -r 5`. [2] Low in 2 separate runs (2161.1 in the second run). Not investigated.
-
-## Update 2026-12-17: draft length 4, drafting at 4 requests
-
-Live settings since 2026-12-17: `--spec-draft-n-max 4 --spec-busy-max 4` (row Q).
-Row P is the old live setting (`--spec-draft-n-max 3 --spec-busy-max 2`).
-Same build as row P above (commit `dee56a46e`, patches 0003-0006), same method, both rows in one run.
-Command: `python bench/ladder.py ... --cells PQ --skip-bench`. Data: [results/2026-12-17](results/2026-12-17).
-
-| Load | P tok/s | Q tok/s | Change | Draft acceptance P / Q |
-|---|---|---|---|---|
-| 1 req. code (c1) | 140.1 | 155.4 | +11 % | 0.84 / 0.78 |
-| 1 req. code (c3) | 139.1 | 164.2 | +18 % | 0.78 / 0.75 |
-| 1 req. prose A | 109.9 | 117.7 | +7 % | 0.50 / 0.41 |
-| 1 req. prose B | 84.8 | 92.6 | +9 % | 0.29 / 0.23 |
-| 2 req. mixed | 133.9 | 154.2 | +15 % | 0.59 / 0.54 |
-| 3 req. mixed | 138.1 | 176.2 | +28 % | no draft / 0.54 |
-| 4 req. code | 140.7 | 203.3 | +45 % | no draft / 0.66 |
-| 4 req. mixed | 140.8 | 147.0 | +4 % | no draft / 0.43 |
-
-- Q is faster on all 8 loads. The largest gain is at 3 and 4 requests: with busy-max 4, all slots keep drafting.
-- Acceptance per draft token is a little lower with 4 draft tokens, but each step makes more tokens.
-- **Limit:** on this day the whole PC was slower than on 2026-12-13. Row P gave 140 tok/s for 1 code request, against 201 in the table above.
-  llama-bench tg128 (our build, KV q5_0) gave 129.6 against 141.4. The cause is not known.
-  During the run, the Windows desktop compositor (dwm) used 2.4 GB of VRAM. Compare rows P and Q only with each other, not with the 2026-12-13 table.
+`-fa 1 -ngl 99 -r 5`. [2] Low in every run so far (also 2199.7 and 2161.1 on 2026-12-13). Not investigated.
 
 ## Linux vs Windows
 
@@ -115,7 +90,7 @@ The patches are in [patches/](patches/README.md), with the upstream source of ea
 ## Reproduce
 
 1. Build our server: see [patches/README.md](patches/README.md).
-2. Run the ladder (about 30 minutes):
+2. Run the ladder (about 35 minutes; `--cells` selects rows, default `SKDNBPQ`):
    ```
    python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model QWEN4.gguf --draft DFLASH2.gguf --out results/NEW --no-guard
    ```
@@ -129,6 +104,7 @@ The prompts are in [bench/prompts.json](bench/prompts.json).
 - The stock release is built with Clang. Our builds use MSVC 19.44.
 - Speed with a draft model depends on the text. Code drafts well; prose drafts badly.
 - Temperature 0 and 512 tokens per request. Longer answers and sampling can change the numbers.
+- An earlier run ([results/2026-12-13](results/2026-12-13), rows S to P) is within 6 % of this run. A run on the morning of 2026-12-17 was about 30 % slower on all rows and is not used. During that run the Windows desktop compositor (dwm) used 2.4 GB of VRAM, and part of the server memory was in shared system memory.
 
 ## Also in this repository
 
