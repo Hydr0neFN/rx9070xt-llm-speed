@@ -1,0 +1,19 @@
+ladder summary: median wall agg tok/s over passes x reps (per-lane tps median in brackets, draft acceptance)
+P  ours/llama-server.exe
+   c1      agg  205.9  sd   3.2  n 4  lane  228.6  acc 0.841  sha ['c9000b21']
+   c3      agg  204.3  sd   4.3  n 4  lane  217.5  acc 0.783  sha ['12832729']
+   p1      agg  156.2  sd   4.9  n 4  lane  163.8  acc 0.498  sha ['416bc3aa']
+   p2      agg  120.7  sd   2.9  n 4  lane  125.2  acc 0.292  sha ['29cbde73']
+   n2mix   agg  198.7  sd   2.9  n 4  lane  117.6  acc 0.624  sha ['16618c97', '693e9f55', 'cfd46d5f', 'efa3289e']
+   n3mix   agg  241.5  sd   3.2  n 4  lane   85.3  acc -  sha ['27b6c9d7', '3fda0431', '4468f1de', '4f2d7fbe']
+   n4code  agg  272.2  sd   2.8  n 4  lane   72.4  acc -  sha ['12e18474', '1450154b', '24862766', '29707330']
+   n4mix   agg  273.0  sd   2.2  n 4  lane   72.8  acc -  sha ['0c448209', '1cd00561', '3bc6837f', '4144ef67']
+R  ours/llama-server.exe
+   c1      agg  206.7  sd   1.4  n 4  lane  229.9  acc 0.841  sha ['c9000b21']
+   c3      agg  203.6  sd   2.6  n 4  lane  216.8  acc 0.783  sha ['12832729']
+   p1      agg  156.5  sd   0.7  n 4  lane  164.9  acc 0.498  sha ['416bc3aa']
+   p2      agg  120.8  sd   0.8  n 4  lane  125.0  acc 0.292  sha ['29cbde73']
+   n2mix   agg  197.6  sd   7.2  n 4  lane  119.4  acc 0.622  sha ['0b87d9e3', '16618c97', '5ef786e0', '693e9f55']
+   n3mix   agg  203.7  sd   3.5  n 4  lane   78.8  acc 0.641  sha ['232f1b0d', '2eb8c51c', '34b8f3e8', '4e2d6ae9']
+   n4code  agg  261.9  sd   5.4  n 4  lane   73.8  acc 0.742  sha ['006ae0a7', '1d483ec1', '205cad2d', '20a8960f']
+   n4mix   agg  196.8  sd   3.3  n 4  lane   61.5  acc 0.517  sha ['51238150', '5f9ed6fc', '68f4f09b', '787e0d33']

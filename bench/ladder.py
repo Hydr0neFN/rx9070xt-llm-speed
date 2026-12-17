@@ -9,6 +9,8 @@ Cells (same model, same prompts from bench/prompts.json, 512 tokens, temp 0, no 
  S stock, plain flags, KV f16, no draft | K + KV q5_0, embed table on CPU, unified KV | D K + DFlash2 draft (n-max 3)
  N our build, no draft | B specbusy build + --spec-busy-max 2 | P our build (per-lane draft switch) + --spec-busy-max 2
  Q P with --spec-draft-n-max 4 --spec-busy-max 4. Pick cells with --cells (for example --cells PQ).
+ Draft sweep cells (n = --spec-draft-n-max, b = --spec-busy-max, p = --spec-draft-p-min): R n3 b4, A n2 b4, E n4 b2,
+ F n3 b3, G n3 b4 p0.5, H n3 b2 p0.5, I n5 b2, J n2 b2 (results/2026-12-17-sweep).
 Passes: the chosen cells (default SKDNBPQ), then reversed; 2 reps of 8 loads per pass. Then llama-bench on stock and our build, KV f16 and q5_0.
 Writes raw.jsonl (renamed ladder.jsonl in results/), bench.jsonl, meta.json, summary.txt, DONE."""
 import argparse
@@ -40,7 +42,12 @@ CELLS = {
  'B': (SPECBUSY + 'llama-server.exe', BASE + KV + LIVEX + SPEC + ['--spec-busy-max', '2'], ENVV),
  'P': (OURS + 'llama-server.exe', BASE + KV + LIVEX + SPEC + ['--spec-busy-max', '2'], ENVV),
  'Q': (OURS + 'llama-server.exe', BASE + KV + LIVEX + SPEC[:-1] + ['4', '--spec-busy-max', '4'], ENVV),
+ 'R': (OURS + 'llama-server.exe', BASE + KV + LIVEX + SPEC + ['--spec-busy-max', '4'], ENVV),
 }
+def _sp(n, b, pmin=None):
+    x = SPEC[:-1] + [str(n), '--spec-busy-max', str(b)]
+    return (OURS + 'llama-server.exe', BASE + KV + LIVEX + x + (['--spec-draft-p-min', str(pmin)] if pmin else []), ENVV)
+CELLS.update({'A': _sp(2, 4), 'E': _sp(4, 2), 'F': _sp(3, 3), 'G': _sp(3, 4, 0.5), 'H': _sp(3, 2, 0.5), 'I': _sp(5, 2), 'J': _sp(2, 2)})
 ORD = [c for c in A.cells.upper() if c in CELLS]
 PASSES = [ORD, ORD[::-1]]
 REPS = 2

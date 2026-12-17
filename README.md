@@ -14,6 +14,7 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
   The draft model alone costs 28 % at 4 requests. Our per-lane draft switch removes most of that cost.
 - A longer draft (4 tokens) with drafting at all 4 requests (row Q) is slower than the live setting on all 8 loads.
   A test with our coding-agent jobs agrees: row Q is 4 % slower at 1 job, 7 % slower at 2 jobs and 2 % faster at 4 jobs.
+- A sweep of 8 more draft settings (draft length 2 to 5, drafting at up to 2, 3 or 4 busy slots, `--spec-draft-p-min`) found none faster than the live setting. See [Draft setting sweep](#draft-setting-sweep-2026-12-17).
 
 ![Speed ladder: stock llama.cpp to our build](docs/img/speed-ladder.png)
 
@@ -55,6 +56,32 @@ What each change does:
 - **Draft length 4 and drafting at all 4 slots (row Q)** is 2 % to 34 % slower than row P. Acceptance per draft token drops (code: 0.84 to 0.78; prose B: 0.29 to 0.23). At 3 and 4 requests the extra draft work takes GPU time from the other requests.
 
 Our build without a draft model (N) has the same speed as stock (K). So the gain comes from the patches, not from the compiler.
+
+### Draft setting sweep (2026-12-17)
+
+Same loads, median of 4 runs, our build (patches 0003-0006). n = `--spec-draft-n-max`, b = `--spec-busy-max`, p = `--spec-draft-p-min` (default 0).
+Raw data: [results/2026-12-17-sweep](results/2026-12-17-sweep).
+
+| Setting | 1 req. code | 1 req. prose A | 1 req. prose B | 2 req. mixed | 3 req. mixed | 4 req. code | 4 req. mixed |
+|---|---|---|---|---|---|---|---|
+| A: n2 b4 | 179.1 | 154.6 | 126.3 | 199.4 | 191.2 | 238.7 | 192.2 |
+| E: n4 b2 | 199.3 | 137.6 | 101.9 | 170.7 | 246.5 | 276.0 | 272.6 |
+| F: n3 b3 | 208.0 | 157.6 | 121.9 | 211.2 | 206.6 | 278.9 | 275.6 |
+| G: n3 b4 p0.5 | 191.2 | 120.3 | 94.1 | 155.3 | 165.3 | 204.7 | 154.2 |
+| H: n3 b2 p0.5 | 192.2 | 121.3 | 94.9 | 155.8 | 247.8 | 279.2 | 280.3 |
+| I: n5 b2 | 199.8 | 127.7 | 93.2 | 169.6 | 248.1 | 280.5 | 277.2 |
+| J: n2 b2 | 180.7 | 154.7 | 126.2 | 200.1 | 248.5 | 281.6 | 279.9 |
+| R: n3 b4 [3] | 206.7 | 156.5 | 120.8 | 197.6 | 203.7 | 261.9 | 196.8 |
+| **P (live setting)**: n3 b2 | **208.1** | **157.6** | **120.9** | **197.6** | **244.4** | **278.5** | **272.3** |
+
+[3] Row R is from a separate run. Row P in that run: 205.9, 156.2, 120.7, 198.7, 241.5, 272.2, 273.0.
+
+- No setting is faster than the live setting at all loads.
+- At 3 and 4 requests, rows E, H, I, J and P are within 3 % of each other. This is in the run-to-run noise.
+- Rows that draft with 3 or 4 busy slots (F, R, A, G) are 15 % to 43 % slower at those loads.
+- Row F (b3) is 7 % faster at 2 mixed requests (211.2 against 197.6). The cause is not investigated.
+- Draft length 2 (A, J) is 13 % to 14 % slower for 1 code request. Draft length 4 or 5 (E, I) is 4 % slower for code and 12 % to 23 % slower for prose.
+- `--spec-draft-p-min 0.5` (G, H) is 8 % slower for code and 21 % to 23 % slower for prose. The default 0 is the best value.
 
 ### llama-bench, same model
 
