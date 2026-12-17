@@ -20,8 +20,8 @@ plt.rcParams.update({'font.size': 10, 'axes.edgecolor': GRID, 'axes.labelcolor':
                      'ytick.color': TEXT, 'axes.spines.top': False, 'axes.spines.right': False})
 
 CELLS = [('S', 'stock llama.cpp b13023'), ('K', '+ KV q5_0, embed table on CPU'), ('D', '+ DFlash2 draft model'),
-         ('N', 'our build, no draft model'), ('B', 'our build + --spec-busy-max 2'), ('P', 'our build + per-lane draft switch (draft 3)'),
-         ('Q', 'same, draft length 4, busy-max 4')]
+         ('N', 'our build, no draft model'), ('B', 'our build + --spec-busy-max 2'), ('Q', 'our build + per-lane draft switch, draft 4, busy-max 4'),
+         ('P', 'LIVE: our build + per-lane draft switch, draft 3')]
 LOADS = [('c1', '1 request (code)'), ('n4code', '4 parallel requests (code)'), ('n4mix', '4 parallel requests (code + prose)')]
 
 def ladder():
