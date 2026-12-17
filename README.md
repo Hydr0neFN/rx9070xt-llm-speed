@@ -14,6 +14,10 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
 
 ![Speed ladder: stock llama.cpp to our build](docs/img/ladder.png)
 
+**Update 2026-12-17:** the live settings now draft 4 tokens and keep drafting at 4 requests (`--spec-draft-n-max 4 --spec-busy-max 4`). In one run on the same build this is +4 % to +45 % faster than row P. The ladder chart above is from 2026-12-13. Details: [Update 2026-12-17](#update-2026-12-17-draft-length-4-drafting-at-4-requests).
+
+![Row P against row Q, 2026-12-17](docs/img/draft4.png)
+
 ## At a glance
 
 | | |
@@ -77,7 +81,7 @@ Command: `python bench/ladder.py ... --cells PQ --skip-bench`. Data: [results/20
 | 1 req. prose B | 84.8 | 92.6 | +9 % | 0.29 / 0.23 |
 | 2 req. mixed | 133.9 | 154.2 | +15 % | 0.59 / 0.54 |
 | 3 req. mixed | 138.1 | 176.2 | +28 % | no draft / 0.54 |
-| 4 req. code | 140.7 | 203.3 | +44 % | no draft / 0.66 |
+| 4 req. code | 140.7 | 203.3 | +45 % | no draft / 0.66 |
 | 4 req. mixed | 140.8 | 147.0 | +4 % | no draft / 0.43 |
 
 - Q is faster on all 8 loads. The largest gain is at 3 and 4 requests: with busy-max 4, all slots keep drafting.

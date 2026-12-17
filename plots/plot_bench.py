@@ -2,7 +2,8 @@
 
 usage: python plots/plot_bench.py [results/2026-12-13]
 Reads ladder.jsonl (llama-server runs) and std7b.json (standard Llama 2 7B test rows).
-Writes docs/img/ladder.png and docs/img/linux-vs-windows.png."""
+Writes docs/img/ladder.png and docs/img/linux-vs-windows.png.
+Also reads results/2026-12-17/ladder.jsonl and writes docs/img/draft4.png (row P against row Q)."""
 import json, os, statistics, sys
 import matplotlib
 matplotlib.use('Agg')
@@ -19,7 +20,7 @@ plt.rcParams.update({'font.size': 10, 'axes.edgecolor': GRID, 'axes.labelcolor':
                      'ytick.color': TEXT, 'axes.spines.top': False, 'axes.spines.right': False})
 
 CELLS = [('S', 'stock llama.cpp b13023'), ('K', '+ KV q5_0, embed table on CPU'), ('D', '+ DFlash2 draft model'),
-         ('N', 'our build, no draft model'), ('B', 'our build + --spec-busy-max 2'), ('P', 'our build + per-lane draft switch (live)')]
+         ('N', 'our build, no draft model'), ('B', 'our build + --spec-busy-max 2'), ('P', 'our build + per-lane draft switch (live until 12-16)')]
 LOADS = [('c1', '1 request (code)'), ('n4code', '4 parallel requests (code)'), ('n4mix', '4 parallel requests (code + prose)')]
 
 def ladder():
@@ -70,5 +71,28 @@ def std7b():
     fig.tight_layout(rect=(0, 0, 1, 0.9))
     fig.savefig(os.path.join(IMG, 'linux-vs-windows.png'), dpi=150); plt.close(fig)
 
+DLOADS = [('c1', '1 req. code'), ('c3', '1 req. code 2'), ('p1', '1 req. prose A'), ('p2', '1 req. prose B'),
+          ('n2mix', '2 req. mixed'), ('n3mix', '3 req. mixed'), ('n4code', '4 req. code'), ('n4mix', '4 req. mixed')]
+
+def draft4(res=os.path.join(ROOT, 'results', '2026-12-17')):
+    rows = [json.loads(l) for l in open(os.path.join(res, 'ladder.jsonl'), encoding='utf8') if l.strip()]
+    med = lambda c, ld: statistics.median([r['agg'] for r in rows if r.get('cell') == c and r.get('load') == ld] or [0])
+    P = [med('P', l) for l, _ in DLOADS]; Q = [med('Q', l) for l, _ in DLOADS]
+    fig, ax = plt.subplots(figsize=(13, 4.4))
+    x = list(range(len(DLOADS))); w = 0.38
+    ax.bar([i - w / 2 for i in x], P, w, color=BASE, edgecolor='white', linewidth=2, label='P: --spec-draft-n-max 3 --spec-busy-max 2 (old)')
+    ax.bar([i + w / 2 for i in x], Q, w, color=WIN, edgecolor='white', linewidth=2, label='Q: --spec-draft-n-max 4 --spec-busy-max 4 (live)')
+    for i, (p, q) in enumerate(zip(P, Q)):
+        ax.text(i - w / 2, p + 2, '%.0f' % p, ha='center', color=TEXT2, fontsize=8)
+        ax.text(i + w / 2, q + 2, '%.0f\n%+.0f %%' % (q, (q / p - 1) * 100 if p else 0), ha='center', color=TEXT, fontsize=8)
+    ax.set_xticks(x); ax.set_xticklabels([n for _, n in DLOADS])
+    ax.set_ylim(0, max(Q + P) * 1.22); ax.set_ylabel('generated tok/s, all requests together (median)')
+    ax.yaxis.grid(True, color=GRID, linewidth=0.8); ax.set_axisbelow(True)
+    ax.legend(loc='upper left', frameon=False, fontsize=9)
+    fig.suptitle('2026-12-17: draft length 4, drafting at all 4 slots (same build, one run; compare P and Q only with each other)',
+                 x=0.01, ha='left', color=TEXT, fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(os.path.join(IMG, 'draft4.png'), dpi=150); plt.close(fig)
+
 if __name__ == '__main__':
-    ladder(); std7b(); print('wrote', IMG)
+    ladder(); std7b(); draft4(); print('wrote', IMG)
