@@ -1,7 +1,7 @@
 """Draw the README charts from the committed raw results.
 
 usage: python plots/plot_bench.py [results/2026-12-17]
-Reads ladder.jsonl (llama-server runs) from the given folder and writes docs/img/ladder.png.
+Reads ladder.jsonl (llama-server runs) from the given folder and writes docs/img/speed-ladder.png.
 Reads results/2026-12-13/std7b.json (standard Llama 2 7B test rows) and writes docs/img/linux-vs-windows.png."""
 import json, os, statistics, sys
 import matplotlib
@@ -16,12 +16,13 @@ os.makedirs(IMG, exist_ok=True)
 
 TEXT, TEXT2, GRID = '#191919', '#666666', '#e6e6e6'
 WIN, LINUX, BASE = '#257de0', '#f47230', '#9c9c9c'   # validated categorical slots 1-2 + neutral
+LIVE = LINUX   # ladder chart: the live setting (row P) uses slot 2
 plt.rcParams.update({'font.size': 10, 'axes.edgecolor': GRID, 'axes.labelcolor': TEXT2, 'xtick.color': TEXT2,
                      'ytick.color': TEXT, 'axes.spines.top': False, 'axes.spines.right': False})
 
 CELLS = [('S', 'stock llama.cpp b13023'), ('K', '+ KV q5_0, embed table on CPU'), ('D', '+ DFlash2 draft model'),
          ('N', 'our build, no draft model'), ('B', 'our build + --spec-busy-max 2'), ('Q', 'our build + per-lane draft switch, draft 4, busy-max 4'),
-         ('P', 'LIVE: our build + per-lane draft switch, draft 3')]
+         ('P', 'LIVE SETTING: our build + per-lane draft switch, draft 3')]
 LOADS = [('c1', '1 request (code)'), ('n4code', '4 parallel requests (code)'), ('n4mix', '4 parallel requests (code + prose)')]
 
 def ladder():
@@ -33,21 +34,26 @@ def ladder():
             ag = [r['agg'] for r in rows if r.get('cell') == c and r.get('load') == load]
             vals.append(statistics.median(ag) if ag else 0)
         y = list(range(len(CELLS)))[::-1]
-        cols = [BASE] + [WIN] * (len(CELLS) - 1)
+        cols = [BASE] + [LIVE if c == 'P' else WIN for c, _ in CELLS[1:]]
         ax.barh(y, vals, height=0.62, color=cols, edgecolor='white', linewidth=2)
         base = vals[0] or 1
         for yi, v in zip(y, vals):
             lab = '%.0f' % v if yi == y[0] else '%.0f  (%+.0f %%)' % (v, round((v / base - 1) * 100) or 0)
-            ax.text(v + max(vals) * 0.01, yi, lab, va='center', color=TEXT, fontsize=9)
+            live = yi == 0
+            ax.text(v + max(vals) * 0.01, yi, lab, va='center', color=TEXT, fontsize=10 if live else 9,
+                    fontweight='bold' if live else 'normal')
         ax.set_title(title, color=TEXT, fontsize=10, loc='left')
-        ax.set_xlim(0, max(vals) * 1.32)
+        ax.set_xlim(0, max(vals) * 1.45)
         ax.xaxis.grid(True, color=GRID, linewidth=0.8); ax.set_axisbelow(True)
         ax.set_xlabel('tok/s, all requests together (median)')
     axes[0].set_yticks(list(range(len(CELLS)))[::-1]); axes[0].set_yticklabels([n for _, n in CELLS])
+    for t, (c, _) in zip(axes[0].get_yticklabels(), CELLS):
+        if c == 'P':
+            t.set_fontweight('bold'); t.set_color(LIVE)
     fig.suptitle('Each step on the same PC: RX 9070 XT 16 GB, Windows 11, Vulkan, Qwen4-35B-A3B IQ2_XXS, 512 tokens, temp 0',
                  x=0.01, ha='left', color=TEXT, fontsize=11)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
-    fig.savefig(os.path.join(IMG, 'ladder.png'), dpi=150); plt.close(fig)
+    fig.savefig(os.path.join(IMG, 'speed-ladder.png'), dpi=150); plt.close(fig)
 
 def std7b():
     rows = json.load(open(STD7B, encoding='utf8'))

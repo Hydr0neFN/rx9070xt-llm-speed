@@ -8,12 +8,14 @@ patch、原始數據、測速腳本和畫圖腳本都放在這裡。
 
 **結果（Qwen4-35B-A3B IQ2_XXS，每次生成 512 token，temperature 0）：**
 
-- 單一請求：官方版 130 tok/s，換成我們的 build 和設定（P 列），就是 205 tok/s（+58 %）。
-- 4 個請求同時跑：官方版 288 tok/s，我們的是 277 tok/s（-4 %）。
+- 單一請求：官方版 130 tok/s，目前上線設定（P 列）是 205 tok/s（+58 %）。
+- 4 個請求同時跑：官方版 288 tok/s，上線設定是 277 tok/s（-4 %）。
+  4 個請求時上線設定不做 draft，所以最多只會跟官方版一樣快。只要載入 draft model，還是會慢 1 % 到 4 %（P 列和 N 列比）。
   只加 draft model 的話，4 個請求時會慢 28 %；我們的 per-lane draft 開關把這段損失幾乎都補回來了。
-- 一次 draft 4 個 token、4 個請求時也繼續 draft（Q 列），8 種負載都比 P 列慢。
+- 一次 draft 4 個 token、4 個請求時也繼續 draft（Q 列），8 種負載都比上線設定慢。
+  拿我們的 coding agent 工作實測，結果也一樣：Q 列在 1 個工作時慢 4 %，2 個工作時慢 7 %，4 個工作時快 2 %。
 
-![速度階梯：官方 llama.cpp 到我們的 build](docs/img/ladder.png)
+![速度階梯：官方 llama.cpp 到我們的 build](docs/img/speed-ladder.png)
 
 ## 概要
 
@@ -38,14 +40,14 @@ patch、原始數據、測速腳本和畫圖腳本都放在這裡。
 | N：我們的 build，不用 draft model | 128.8 | 129.7 | 129.2 | 203.4 | 285.8 | 279.8 |
 | B：我們的 build（patch 0003-0005）+ `--spec-busy-max 2` | 203.3 | 156.8 | 121.3 | 202.4 | 266.6 | 263.9 |
 | Q：我們的 build（patch 0003-0006）+ `--spec-draft-n-max 4 --spec-busy-max 4` | 199.1 | 137.4 | 102.4 | 170.1 | 270.9 | 183.2 |
-| P（目前上線設定）：我們的 build（patch 0003-0006）+ `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
+| **P（目前上線設定）**：我們的 build（patch 0003-0006）+ `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
 
 [1] 官方版用 KV f16、同時 2 個請求時，4 次都只有 90.6 到 92.7 tok/s。換成 unified KV（K 列）就有 203。原因還沒查。
 
 各項改動的效果：
 
 - **KV q5_0 + embed table 放 CPU**：省 VRAM，速度不變。16 GB 才放得下 draft model 和 4 個 98304 context 的 slot。
-- **DFlash2 draft model**（官方版就有）：單一程式碼請求快 34 %。但 4 個請求時會慢 28 % 到 40 %，因為 draft 會吃掉其他請求要用的 GPU 時間。
+- **DFlash2 draft model**（官方版就有）：單一程式碼請求快 33 %。但 4 個請求時會慢 28 % 到 41 %，因為 draft 會吃掉其他請求要用的 GPU 時間。
 - **Patch 0004**（上游 PR 33695）：補上 draft model 需要的特徵。加了之後，程式碼的 draft 接受率從 0.63（官方版）升到 0.84。
 - **Patch 0005，`--spec-busy-max 2`**：同時有超過 2 個 slot 在忙，就不做 draft。
 - **Patch 0006，per-lane draft 開關**：不做 draft 的 slot 也跳過 draft 特徵擷取，4 個請求時多拿回 11 到 14 tok/s。

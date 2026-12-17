@@ -8,12 +8,14 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
 
 **Result (Qwen4-35B-A3B IQ2_XXS, 512 generated tokens, temperature 0):**
 
-- 1 request: stock 130 tok/s, our build and settings (row P) 205 tok/s (+58 %).
-- 4 parallel requests: stock 288 tok/s, ours 277 tok/s (-4 %).
+- 1 request: stock 130 tok/s, our live setting (row P) 205 tok/s (+58 %).
+- 4 parallel requests: stock 288 tok/s, live setting 277 tok/s (-4 %).
+  At 4 requests the live setting does not draft, so it can at best equal stock. The loaded draft model still costs 1 % to 4 % (row P against row N).
   The draft model alone costs 28 % at 4 requests. Our per-lane draft switch removes most of that cost.
-- A longer draft (4 tokens) with drafting at all 4 requests (row Q) is slower than row P on all 8 loads.
+- A longer draft (4 tokens) with drafting at all 4 requests (row Q) is slower than the live setting on all 8 loads.
+  A test with our coding-agent jobs agrees: row Q is 4 % slower at 1 job, 7 % slower at 2 jobs and 2 % faster at 4 jobs.
 
-![Speed ladder: stock llama.cpp to our build](docs/img/ladder.png)
+![Speed ladder: stock llama.cpp to our build](docs/img/speed-ladder.png)
 
 ## At a glance
 
@@ -38,14 +40,14 @@ Generated tok/s, all requests together, median of 4 runs.
 | N: our build, no draft model | 128.8 | 129.7 | 129.2 | 203.4 | 285.8 | 279.8 |
 | B: our build (patches 0003-0005) + `--spec-busy-max 2` | 203.3 | 156.8 | 121.3 | 202.4 | 266.6 | 263.9 |
 | Q: our build (patches 0003-0006) + `--spec-draft-n-max 4 --spec-busy-max 4` | 199.1 | 137.4 | 102.4 | 170.1 | 270.9 | 183.2 |
-| P (live setting): our build (patches 0003-0006) + `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
+| **P (live setting)**: our build (patches 0003-0006) + `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
 
 [1] Stock with KV f16 gave 90.6 to 92.7 tok/s in all 4 runs at 2 requests. Row K (unified KV) gives 203. Not investigated.
 
 What each change does:
 
 - **KV q5_0 + embed table on CPU** frees VRAM. Speed stays the same. With 16 GB this lets the draft model and 4 slots of 98304 context fit.
-- **DFlash2 draft model** (stock) gives +34 % for 1 code request. It costs 28 % to 40 % with 4 requests, because drafting uses GPU time that the other requests need.
+- **DFlash2 draft model** (stock) gives +33 % for 1 code request. It costs 28 % to 41 % with 4 requests, because drafting uses GPU time that the other requests need.
 - **Patch 0004** (upstream PR 33695) gives the draft model the features it expects. With it, draft acceptance on code goes from 0.63 (stock) to 0.84.
 - **Patch 0005, `--spec-busy-max 2`** stops drafting when more than 2 slots are busy.
 - **Patch 0006, per-lane draft switch** lets a slot that does not draft also skip the draft feature capture. This gives back 11 to 14 tok/s at 4 requests.
