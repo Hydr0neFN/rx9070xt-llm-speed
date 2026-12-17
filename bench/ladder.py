@@ -8,6 +8,7 @@ usage: python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model GGUF
 Cells (same model, same prompts from bench/prompts.json, 512 tokens, temp 0, no prompt cache):
  S stock, plain flags, KV f16, no draft | K + KV q5_0, embed table on CPU, unified KV | D K + DFlash2 draft (n-max 3)
  N our build, no draft | B specbusy build + --spec-busy-max 2 | P our build (per-lane draft switch) + --spec-busy-max 2
+ Q P with --spec-draft-n-max 4 --spec-busy-max 4 (added 2026-12-17). Pick cells with --cells (for example --cells PQ).
 Passes: SKDNBP, then reversed; 2 reps of 8 loads per pass. Then llama-bench on stock and our build, KV f16 and q5_0.
 Writes raw.jsonl (renamed ladder.jsonl in results/), bench.jsonl, meta.json, summary.txt, DONE."""
 import argparse
@@ -15,6 +16,8 @@ import sys, os, json, time, subprocess, socket, statistics, threading, hashlib, 
 AP = argparse.ArgumentParser()
 for a in ('--stock', '--ours', '--specbusy', '--model', '--draft', '--out'): AP.add_argument(a, required=True)
 AP.add_argument('--no-guard', action='store_true')
+AP.add_argument('--cells', default='SKDNBPQ', help='cells to run, in pass order (default: all)')
+AP.add_argument('--skip-bench', action='store_true', help='do not run llama-bench at the end')
 A = AP.parse_args()
 HERE = A.out.rstrip('/\\') + '/'
 PY = sys.executable
@@ -36,8 +39,9 @@ CELLS = {
  'N': (OURS + 'llama-server.exe', BASE + KV + LIVEX, ENVV),
  'B': (SPECBUSY + 'llama-server.exe', BASE + KV + LIVEX + SPEC + ['--spec-busy-max', '2'], ENVV),
  'P': (OURS + 'llama-server.exe', BASE + KV + LIVEX + SPEC + ['--spec-busy-max', '2'], ENVV),
+ 'Q': (OURS + 'llama-server.exe', BASE + KV + LIVEX + SPEC[:-1] + ['4', '--spec-busy-max', '4'], ENVV),
 }
-ORD = ['S', 'K', 'D', 'N', 'B', 'P']
+ORD = [c for c in A.cells.upper() if c in CELLS]
 PASSES = [ORD, ORD[::-1]]
 REPS = 2
 G = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts.json'), encoding='utf8'))
@@ -203,7 +207,7 @@ def main():
     json.dump(meta, open(HERE + 'meta.json', 'w'), indent=1)
     log('ladder start')
     for pi, order in enumerate(PASSES): do_pass(pi, order, raw)
-    bench()
+    if not A.skip_bench: bench()
     summary(raw)
     log('ladder done')
 

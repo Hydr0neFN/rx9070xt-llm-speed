@@ -21,7 +21,7 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
 | GPU | AMD Radeon RX 9070 XT 16 GB (RDNA4), Windows 11, Vulkan |
 | Stock | llama.cpp release b13023 (commit `7258196bf`), official Windows Vulkan build |
 | Ours | the same commit + [patches](patches/README.md) 0003-0006, built with MSVC |
-| Model | Qwen4-35B-A3B IQ2_XXS; draft model DFlash2 for Qwen4 (`--spec-draft-n-max 3`) |
+| Model | Qwen4-35B-A3B IQ2_XXS; draft model DFlash2 for Qwen4 (`--spec-draft-n-max 3`; 4 since 2026-12-17, see the update below) |
 | Method | `llama-server`, `-np 4`, context 98304. 8 loads, 2 passes in opposite order, 2 repeats each: n = 4 per value. Median of the summed tok/s of all requests. |
 | Data | [results/2026-12-13](results/2026-12-13) (raw JSONL, server arguments, llama-bench output) |
 
@@ -36,7 +36,7 @@ Generated tok/s, all requests together, median of 4 runs.
 | D: K + DFlash2 draft model | 169.8 | 123.8 | 102.8 | 166.1 | 226.8 | 176.2 |
 | N: our build, no draft model | 130.6 | 130.3 | 128.7 | 206.1 | 276.1 | 269.9 |
 | B: our build (patches 0003-0005) + `--spec-busy-max 2` | 204.2 | 151.1 | 117.0 | 196.9 | 255.6 | 254.8 |
-| P: our build (patches 0003-0006), live settings | **200.8** | **151.4** | 116.6 | **197.0** | **266.3** | **266.0** |
+| P: our build (patches 0003-0006), live settings until 2026-12-16 | **200.8** | **151.4** | 116.6 | **197.0** | **266.3** | **266.0** |
 
 [1] High spread: the 4 runs gave 94.9, 92.3, 84.5, 200.4 tok/s.
 
@@ -61,6 +61,30 @@ Our build without a draft model (N) has the same speed as stock (K). So the gain
 | ours | q5_0 | 3687.4 | 3630.2 | 141.4 |
 
 `-fa 1 -ngl 99 -r 5`. [2] Low in 2 separate runs (2161.1 in the second run). Not investigated.
+
+## Update 2026-12-17: draft length 4, drafting at 4 requests
+
+Live settings since 2026-12-17: `--spec-draft-n-max 4 --spec-busy-max 4` (row Q).
+Row P is the old live setting (`--spec-draft-n-max 3 --spec-busy-max 2`).
+Same build as row P above (commit `dee56a46e`, patches 0003-0006), same method, both rows in one run.
+Command: `python bench/ladder.py ... --cells PQ --skip-bench`. Data: [results/2026-12-17](results/2026-12-17).
+
+| Load | P tok/s | Q tok/s | Change | Draft acceptance P / Q |
+|---|---|---|---|---|
+| 1 req. code (c1) | 140.1 | 155.4 | +11 % | 0.84 / 0.78 |
+| 1 req. code (c3) | 139.1 | 164.2 | +18 % | 0.78 / 0.75 |
+| 1 req. prose A | 109.9 | 117.7 | +7 % | 0.50 / 0.41 |
+| 1 req. prose B | 84.8 | 92.6 | +9 % | 0.29 / 0.23 |
+| 2 req. mixed | 133.9 | 154.2 | +15 % | 0.59 / 0.54 |
+| 3 req. mixed | 138.1 | 176.2 | +28 % | no draft / 0.54 |
+| 4 req. code | 140.7 | 203.3 | +44 % | no draft / 0.66 |
+| 4 req. mixed | 140.8 | 147.0 | +4 % | no draft / 0.43 |
+
+- Q is faster on all 8 loads. The largest gain is at 3 and 4 requests: with busy-max 4, all slots keep drafting.
+- Acceptance per draft token is a little lower with 4 draft tokens, but each step makes more tokens.
+- **Limit:** on this day the whole PC was slower than on 2026-12-13. Row P gave 140 tok/s for 1 code request, against 201 in the table above.
+  llama-bench tg128 (our build, KV q5_0) gave 129.6 against 141.4. The cause is not known.
+  During the run, the Windows desktop compositor (dwm) used 2.4 GB of VRAM. Compare rows P and Q only with each other, not with the 2026-12-13 table.
 
 ## Linux vs Windows
 
