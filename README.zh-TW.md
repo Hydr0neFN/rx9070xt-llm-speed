@@ -28,6 +28,7 @@ patch、原始數據、測速腳本和畫圖腳本都放在這裡。
 | 模型 | Qwen4-35B-A3B IQ2_XXS；draft model 是 Qwen4 用的 DFlash2（`--spec-draft-n-max 3`；Q 列用 4） |
 | 測法 | `llama-server`，`-np 4`，context 98304。8 種負載，正序、反序各跑一輪，每輪重複 2 次，所以每個數字 n = 4。取所有請求加總 tok/s 的中位數。 |
 | 數據 | [results/2026-12-17](results/2026-12-17)（原始 JSONL、server 參數、llama-bench 輸出） |
+| 品質 | UD-IQ2_XXS 對 BF16 的平均 KLD 為 0.1935、top-1 一致率 84.0 %，準確率 93.6 %（BF16 為 95.3 %，[Unsloth](https://unsloth.ai/docs/models/qwen4)）；相同設定下，我們的 build 在 4/4 個 prompt 的 greedy 輸出都和官方版完全一致。 |
 
 ## 這台 PC 的結果（Windows）
 
@@ -93,6 +94,26 @@ patch、原始數據、測速腳本和畫圖腳本都放在這裡。
 | 我們的 | q5_0 | 3714.1 | 3650.9 | 144.7 |
 
 `-fa 1 -ngl 99 -r 5`。[2] 到目前為止每次都偏低（2026-12-13 測的是 2199.7 和 2161.1）。原因還沒查。
+
+## 品質：2-bit 量化的代價
+
+資料來源：[Unsloth Qwen4 表格](https://unsloth.ai/docs/models/qwen4)（[unsloth_quants.csv](results/quality/unsloth_quants.csv)）、第三方 [ISTA IQ2_S GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)（[ista_iq2s_delta.csv](results/quality/ista_iq2s_delta.csv)）、我們的 `k9` `llama-perplexity` 實測（[k9_kld.csv](results/quality/k9_kld.csv)：對 `UD-Q8_K_XL`，wikitext-2，80 × 512），以及階梯測速的 SHA 記錄（[output_sha.csv](results/quality/output_sha.csv)，2026-12-13 和 2026-12-17 的 512-token greedy 輸出）。
+
+![平均 KLD 與 top-1 一致率對 shard 1 大小](docs/img/quality-kld-vs-size.png)
+
+16 GB 顯卡扣掉 4 × 98K KV 和 DFlash2 後，剛好放得下 `UD-IQ2_XXS`（shard 1 為 11.9 GB，engram table 放 CPU/RAM）。在 Unsloth 公布的 21 個 UD 量化比較表中，`UD-IQ2_XXS` 對 BF16 的平均 KLD 為 0.1935、top-1 一致率 84.0 %（接近原版的 `UD-Q8_K_XL` 為 0.0171 和 95.5 %）。
+
+![相對 BF16 的分數差距與第三方 ISTA IQ2_S 比較](docs/img/quality-delta-to-og.png)
+
+`UD-IQ2_XXS` 的準確率為 93.6 %，比 BF16（95.3 %）低 1.8 分。BFCL 相對 `UD-Q8_K_XL` 差 -1.0 分，但 95 % 信賴區間落在 -4.0 到 +2.0 之間，橫跨 0。右圖是第三方另一個 2-bit 量化（ISTA `IQ2_S` 對 BF16）的分數差距，僅供對照，不能直接和 `UD-IQ2_XXS` 混在一起看。
+
+![我們的 k9 實測與 Unsloth 表格對照，以及 UD-IQ2_XXS 長尾分布](docs/img/quality-our-check.png)
+
+我們用 `k9` 實測的四個量化，排序和 Unsloth 完全一樣。因為測試語料和參考模型不同，我們的 KLD（對 `UD-Q8_K_XL`，wikitext-2）都是 Unsloth 的 1.25–1.30 倍，兩者不能放在同一條軸上比絕對值。`UD-IQ2_XXS` 的誤差有明顯長尾：中位數 0.110、平均 0.242、p99 高達 2.30。
+
+![各階梯步驟的 greedy 輸出 SHA 前綴矩陣](docs/img/quality-same-output.png)
+
+只要 KV 格式和 draft 模式相同，我們的 build 在 4/4 個 prompt 上都會產生跟官方版完全一樣的 512-token greedy 輸出（`K = N`，`D = B = P = Q`）。2026-12-13 和 2026-12-17 兩天重跑的結果也完全一致。
 
 ## Linux 和 Windows 比較
 

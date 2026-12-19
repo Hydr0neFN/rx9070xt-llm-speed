@@ -1,0 +1,6 @@
+benchmark,delta_vs_bf16,quant,source
+AIME25,-3.0,IQ2_S,https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF
+GPQA-D,-2.69,IQ2_S,https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF
+LCB,-2.48,IQ2_S,https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF
+TB2.1,-4.5,IQ2_S,https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF
+DeepSWE,-5.3,IQ2_S,https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF

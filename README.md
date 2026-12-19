@@ -28,6 +28,7 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
 | Model | Qwen4-35B-A3B IQ2_XXS; draft model DFlash2 for Qwen4 (`--spec-draft-n-max 3`; row Q: 4) |
 | Method | `llama-server`, `-np 4`, context 98304. 8 loads, 2 passes in opposite order, 2 repeats each: n = 4 per value. Median of the summed tok/s of all requests. |
 | Data | [results/2026-12-17](results/2026-12-17) (raw JSONL, server arguments, llama-bench output) |
+| Quality | UD-IQ2_XXS mean KLD 0.1935 vs BF16, top-1 agreement 84.0 %, accuracy 93.6 % vs 95.3 % for BF16 ([Unsloth](https://unsloth.ai/docs/models/qwen4)); our build gives the same greedy output as stock (same settings) on 4/4 prompts. |
 
 ## Results on this PC (Windows)
 
@@ -93,6 +94,26 @@ Raw data: [results/2026-12-17-sweep](results/2026-12-17-sweep).
 | ours | q5_0 | 3714.1 | 3650.9 | 144.7 |
 
 `-fa 1 -ngl 99 -r 5`. [2] Low in every run so far (also 2199.7 and 2161.1 on 2026-12-13). Not investigated.
+
+## Quality: what the 2-bit quant costs
+
+Sources: [Unsloth Qwen4 table](https://unsloth.ai/docs/models/qwen4) ([unsloth_quants.csv](results/quality/unsloth_quants.csv)), third-party [ISTA IQ2_S GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) ([ista_iq2s_delta.csv](results/quality/ista_iq2s_delta.csv)), our `k9` `llama-perplexity` run ([k9_kld.csv](results/quality/k9_kld.csv): vs `UD-Q8_K_XL`, wikitext-2, 80 × 512), and the ladder SHA outputs ([output_sha.csv](results/quality/output_sha.csv), 512-token greedy output on 2026-12-13 and 2026-12-17).
+
+![Mean KLD and top-1 agreement against shard-1 size](docs/img/quality-kld-vs-size.png)
+
+On a 16 GB GPU, 4 × 98K KV slots and DFlash2 leave room for `UD-IQ2_XXS` (11.9 GB shard 1; the engram table stays on CPU/RAM). In Unsloth's table of 21 UD quants against BF16, `UD-IQ2_XXS` has mean KLD 0.1935 and top-1 agreement 84.0 % (`UD-Q8_K_XL`: 0.0171 and 95.5 %).
+
+![Delta to original BF16 model and third-party ISTA IQ2_S bars](docs/img/quality-delta-to-og.png)
+
+`UD-IQ2_XXS` scores 93.6 % accuracy against 95.3 % for BF16 (-1.8 points). Its BFCL delta against `UD-Q8_K_XL` is -1.0 points with a 95 % CI from -4.0 to +2.0. The right panel shows a different third-party 2-bit quant (ISTA `IQ2_S` vs BF16) for context; do not mix those bars with `UD-IQ2_XXS`.
+
+![Our k9 KLD check against Unsloth table and UD-IQ2_XXS long tail](docs/img/quality-our-check.png)
+
+Our `k9` check puts the four tested quants in the same order as Unsloth. Our KLD (vs `UD-Q8_K_XL`, wikitext-2) is 1.25–1.30× Unsloth's because the text set and reference model differ, so the two do not share one axis. For `UD-IQ2_XXS`, the distribution has a long tail: median 0.110, mean 0.242, p99 2.30.
+
+![Greedy output SHA prefixes across ladder rows](docs/img/quality-same-output.png)
+
+With the same KV type and draft mode, our build gives the exact same 512-token greedy output as stock on 4/4 prompts (`K = N`, `D = B = P = Q`). Every repeated row matches across both 2026-12-13 and 2026-12-17.
 
 ## Linux vs Windows
 
