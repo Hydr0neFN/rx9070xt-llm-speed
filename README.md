@@ -2,21 +2,24 @@
 
 # rx9070xt-llm-speed
 
-llama.cpp speed on one AMD Radeon RX 9070 XT (16 GB), Windows 11, Vulkan.
+This repository measures llama.cpp speed on one AMD Radeon RX 9070 XT (16 GB) running Windows 11 and Vulkan.
 Each step starts from the stock release and adds one change.
-Patches, raw data, the benchmark script and the chart script are in this repository.
+Patches, raw data, the benchmark script, and the chart script are in this repository.
 
 **Result (Qwen4-35B-A3B IQ2_XXS, 512 generated tokens, temperature 0):**
 
-- 1 request: stock 130 tok/s, our live setting (row P) 205 tok/s (+58 %).
-- 4 parallel requests: stock 288 tok/s, live setting 277 tok/s (-4 %).
-  At 4 requests the live setting does not draft, so it can at best equal stock. The loaded draft model still costs 1 % to 4 % (row P against row N).
-  The draft model alone costs 28 % at 4 requests. Our per-lane draft switch removes most of that cost.
-- A longer draft (4 tokens) with drafting at all 4 requests (row Q) is slower than the live setting on all 8 loads.
-  A test with our coding-agent jobs agrees: row Q is 4 % slower at 1 job, 7 % slower at 2 jobs and 2 % faster at 4 jobs.
-- A sweep of 8 more draft settings (draft length 2 to 5, drafting at up to 2, 3 or 4 busy slots, `--spec-draft-p-min`) found none faster than the live setting. See [Draft setting sweep](#draft-setting-sweep-2026-12-17).
+- 1 request: stock reaches 130 tok/s. Our live setting (row P) reaches 205 tok/s (+58 %).
+- 4 parallel requests: stock reaches 288 tok/s. Row P reaches 277 tok/s (-4 %). Row P does not draft at 4 requests, so the loaded draft model still costs 1 % to 4 % against row N.
+- The draft model alone loses 28 % at 4 requests. Our per-lane draft switch removes most of that loss.
+- Row Q (draft length 4, drafting at all 4 requests) is slower than row P on all 8 loads. On our coding-agent jobs, row Q is 4 % slower at 1 job, 7 % slower at 2 jobs, and 2 % faster at 4 jobs.
+- A sweep of 8 more draft settings found none faster than row P. See [Draft setting sweep](#draft-setting-sweep-2026-12-17).
 
 ![Speed ladder: stock llama.cpp to our build](docs/img/speed-ladder.png)
+
+## Our changes
+
+The patches are in [patches/](patches/README.md), with the upstream source of each patch.
+Patches 0001 and 0002 are experiments. All rows keep them off.
 
 ## At a glance
 
@@ -28,7 +31,7 @@ Patches, raw data, the benchmark script and the chart script are in this reposit
 | Model | Qwen4-35B-A3B IQ2_XXS; draft model DFlash2 for Qwen4 (`--spec-draft-n-max 3`; row Q: 4) |
 | Method | `llama-server`, `-np 4`, context 98304. 8 loads, 2 passes in opposite order, 2 repeats each: n = 4 per value. Median of the summed tok/s of all requests. |
 | Data | [results/2026-12-17](results/2026-12-17) (raw JSONL, server arguments, llama-bench output) |
-| Quality | UD-IQ2_XXS mean KLD 0.1935 vs BF16, top-1 agreement 84.0 %, accuracy 93.6 % vs 95.3 % for BF16 ([Unsloth](https://unsloth.ai/docs/models/qwen4)); our build gives the same greedy output as stock (same settings) on 4/4 prompts. |
+| Quality | See [Quality: loss vs the original model](#quality-loss-vs-the-original-model) and [Patch fidelity](#patch-fidelity) |
 
 ## Results on this PC (Windows)
 
@@ -48,19 +51,20 @@ Generated tok/s, all requests together, median of 4 runs.
 
 What each change does:
 
-- **KV q5_0 + embed table on CPU** frees VRAM. Speed stays the same. With 16 GB this lets the draft model and 4 slots of 98304 context fit.
-- **DFlash2 draft model** (stock) gives +33 % for 1 code request. It costs 28 % to 41 % with 4 requests, because drafting uses GPU time that the other requests need.
-- **Patch 0004** (upstream PR 33695) gives the draft model the features it expects. With it, draft acceptance on code goes from 0.63 (stock) to 0.84.
-- **Patch 0005, `--spec-busy-max 2`** stops drafting when more than 2 slots are busy.
-- **Patch 0006, per-lane draft switch** lets a slot that does not draft also skip the draft feature capture. This gives back 11 to 14 tok/s at 4 requests.
-- Prose has low draft acceptance (0.29 for prose B). There, drafting is 7 % slower than no draft.
-- **Draft length 4 and drafting at all 4 slots (row Q)** is 2 % to 34 % slower than row P. Acceptance per draft token drops (code: 0.84 to 0.78; prose B: 0.29 to 0.23). At 3 and 4 requests the extra draft work takes GPU time from the other requests.
+- **KV q5_0 + embed table on CPU** frees VRAM and keeps speed unchanged. On 16 GB, the draft model and 4 slots of 98304 context now fit.
+- **DFlash2 draft model** (stock) adds +33 % on 1 code request. It loses 28 % to 41 % at 4 requests because drafting uses GPU time that other requests need.
+- **Patch 0004** (upstream PR 33695) supplies the features that the draft model expects. Draft acceptance on code rises from 0.63 (stock) to 0.84.
+- **Patch 0005 (`--spec-busy-max 2`)** stops drafting when more than 2 slots are busy.
+- **Patch 0006 (per-lane draft switch)** lets a non-drafting slot skip draft feature capture. This recovers 11 to 14 tok/s at 4 requests.
+- Prose has low draft acceptance (0.29 for prose B). Drafting is 7 % slower than no draft on prose B.
+- **Row Q (draft length 4, drafting at all 4 slots)** is 2 % to 34 % slower than row P. Acceptance per draft token drops (code: 0.84 to 0.78; prose B: 0.29 to 0.23). At 3 and 4 requests, extra draft work takes GPU time from other requests.
 
-Our build without a draft model (N) has the same speed as stock (K). So the gain comes from the patches, not from the compiler.
+Our build without a draft model (N) matches stock (K). The speedup comes from the patches, not from the compiler.
 
 ### Draft setting sweep (2026-12-17)
 
-Same loads, median of 4 runs, our build (patches 0003-0006). n = `--spec-draft-n-max`, b = `--spec-busy-max`, p = `--spec-draft-p-min` (default 0).
+Same loads, median of 4 runs, our build (patches 0003-0006).
+`n` = `--spec-draft-n-max`, `b` = `--spec-busy-max`, `p` = `--spec-draft-p-min` (default 0).
 Raw data: [results/2026-12-17-sweep](results/2026-12-17-sweep).
 
 | Setting | 1 req. code | 1 req. prose A | 1 req. prose B | 2 req. mixed | 3 req. mixed | 4 req. code | 4 req. mixed |
@@ -77,12 +81,12 @@ Raw data: [results/2026-12-17-sweep](results/2026-12-17-sweep).
 
 [3] Row R is from a separate run. Row P in that run: 205.9, 156.2, 120.7, 198.7, 241.5, 272.2, 273.0.
 
-- No setting is faster than the live setting at all loads.
-- At 3 and 4 requests, rows E, H, I, J and P are within 3 % of each other. This is in the run-to-run noise.
-- Rows that draft with 3 or 4 busy slots (F, R, A, G) are 15 % to 43 % slower at those loads.
-- Row F (b3) is 7 % faster at 2 mixed requests (211.2 against 197.6). The cause is not investigated.
-- Draft length 2 (A, J) is 13 % to 14 % slower for 1 code request. Draft length 4 or 5 (E, I) is 4 % slower for code and 12 % to 23 % slower for prose.
-- `--spec-draft-p-min 0.5` (G, H) is 8 % slower for code and 21 % to 23 % slower for prose. The default 0 is the best value.
+- No setting beats the live setting on all loads.
+- At 3 and 4 requests, rows E, H, I, J, and P stay within 3 % of each other. That range is run-to-run noise.
+- Rows that draft at 3 or 4 busy slots (F, R, A, G) are 15 % to 43 % slower at those loads.
+- Row F (b3) is 7 % faster on 2 mixed requests (211.2 against 197.6). Not investigated.
+- Draft length 2 (A, J) is 13 % to 14 % slower on 1 code request. Draft length 4 or 5 (E, I) is 4 % slower on code and 12 % to 23 % slower on prose.
+- `--spec-draft-p-min 0.5` (G, H) is 8 % slower on code and 21 % to 23 % slower on prose. The default 0 is best.
 
 ### llama-bench, same model
 
@@ -93,32 +97,49 @@ Raw data: [results/2026-12-17-sweep](results/2026-12-17-sweep).
 | ours | f16 | 3772.3 | 3864.2 | 146.7 |
 | ours | q5_0 | 3714.1 | 3650.9 | 144.7 |
 
-`-fa 1 -ngl 99 -r 5`. [2] Low in every run so far (also 2199.7 and 2161.1 on 2026-12-13). Not investigated.
+Flags: `-fa 1 -ngl 99 -r 5`.
+[2] Low in every run so far (also 2199.7 and 2161.1 on 2026-12-13). Not investigated.
 
-## Quality: what the 2-bit quant costs
+## Which quant
 
-Sources: [Unsloth Qwen4 table](https://unsloth.ai/docs/models/qwen4) ([unsloth_quants.csv](results/quality/unsloth_quants.csv)), third-party [ISTA IQ2_S GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) ([ista_iq2s_delta.csv](results/quality/ista_iq2s_delta.csv)), our `k9` `llama-perplexity` run ([k9_kld.csv](results/quality/k9_kld.csv): vs `UD-Q8_K_XL`, wikitext-2, 80 × 512), and the ladder SHA outputs ([output_sha.csv](results/quality/output_sha.csv), 512-token greedy output on 2026-12-13 and 2026-12-17).
+The live server uses Qwen4-35B-A3B in `UD-IQ2_XXS` (11.9 GB shard 1).
+On a 16 GB GPU, 4 × 98K KV slots and DFlash2 leave room for this quant.
+The engram table stays on CPU/RAM.
+
+## Quality: loss vs the original model
+
+Sources: [Unsloth Qwen4 table](https://unsloth.ai/docs/models/qwen4) ([unsloth_quants.csv](results/quality/unsloth_quants.csv)) and third-party [ISTA IQ2_S GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) ([ista_iq2s_delta.csv](results/quality/ista_iq2s_delta.csv)).
 
 ![Mean KLD and top-1 agreement against shard-1 size](docs/img/quality-kld-vs-size.png)
 
-On a 16 GB GPU, 4 × 98K KV slots and DFlash2 leave room for `UD-IQ2_XXS` (11.9 GB shard 1; the engram table stays on CPU/RAM). In Unsloth's table of 21 UD quants against BF16, `UD-IQ2_XXS` has mean KLD 0.1935 and top-1 agreement 84.0 % (`UD-Q8_K_XL`: 0.0171 and 95.5 %).
+In Unsloth's table of 21 UD quants against BF16, `UD-IQ2_XXS` has mean KLD 0.1935 and top-1 agreement 84.0 %.
+For comparison, `UD-Q8_K_XL` has mean KLD 0.0171 and top-1 agreement 95.5 %.
 
 ![Delta to original BF16 model and third-party ISTA IQ2_S bars](docs/img/quality-delta-to-og.png)
 
-`UD-IQ2_XXS` scores 93.6 % accuracy against 95.3 % for BF16 (-1.8 points). Its BFCL delta against `UD-Q8_K_XL` is -1.0 points with a 95 % CI from -4.0 to +2.0. The right panel shows a different third-party 2-bit quant (ISTA `IQ2_S` vs BF16) for context; do not mix those bars with `UD-IQ2_XXS`.
+`UD-IQ2_XXS` scores 93.6 % accuracy. BF16 scores 95.3 % (-1.8 points).
+Its BFCL delta against `UD-Q8_K_XL` is -1.0 points, with a 95 % CI from -4.0 to +2.0.
+The right panel shows a different third-party 2-bit quant (ISTA `IQ2_S` vs BF16) for context. Do not mix those bars with `UD-IQ2_XXS`.
+
+## Patch fidelity
+
+Sources: our `k9` `llama-perplexity` run ([k9_kld.csv](results/quality/k9_kld.csv): vs `UD-Q8_K_XL`, wikitext-2, 80 × 512) and the ladder SHA outputs ([output_sha.csv](results/quality/output_sha.csv): 512-token greedy output on 2026-12-13 and 2026-12-17).
 
 ![Our k9 KLD check against Unsloth table and UD-IQ2_XXS long tail](docs/img/quality-our-check.png)
 
-Our `k9` check puts the four tested quants in the same order as Unsloth. Our KLD (vs `UD-Q8_K_XL`, wikitext-2) is 1.25–1.30× Unsloth's because the text set and reference model differ, so the two do not share one axis. For `UD-IQ2_XXS`, the distribution has a long tail: median 0.110, mean 0.242, p99 2.30.
+Our `k9` check orders the four tested quants the same way as Unsloth.
+Our KLD (vs `UD-Q8_K_XL`, wikitext-2) is 1.25–1.30× Unsloth's because the text set and reference model differ. Do not put both on one axis.
+For `UD-IQ2_XXS`, the distribution has a long tail: median 0.110, mean 0.242, p99 2.30.
 
 ![Greedy output SHA prefixes across ladder rows](docs/img/quality-same-output.png)
 
-With the same KV type and draft mode, our build gives the exact same 512-token greedy output as stock on 4/4 prompts (`K = N`, `D = B = P = Q`). Every repeated row matches across both 2026-12-13 and 2026-12-17.
+With the same KV type and draft mode, our build produces the exact same 512-token greedy output as stock on 4/4 prompts (`K = N`, `D = B = P = Q`).
+Every repeated row matches across both 2026-12-13 and 2026-12-17.
 
 ## Linux vs Windows
 
 This PC runs Windows only. The Linux row comes from another user's RX 9070 XT.
-All rows use the standard llama.cpp Vulkan test: Llama 2 7B Q4_0, `llama-bench -fa 1`.
+Every row uses the standard llama.cpp Vulkan test: Llama 2 7B Q4_0, `llama-bench -fa 1`.
 
 ![Linux vs Windows, Llama 2 7B Q4_0](docs/img/linux-vs-windows.png)
 
@@ -128,14 +149,10 @@ All rows use the standard llama.cpp Vulkan test: Llama 2 7B Q4_0, `llama-bench -
 | RX 9070 XT, daniandtheweb | Linux (RADV) | Vulkan | 6544.69 | 143.74 | [llama.cpp discussion 10879](https://github.com/ggml-org/llama.cpp/discussions/10879), 2026-12-01 |
 | Radeon AI PRO R9700, KaiFelixBennett | Windows 11 | b12170, Vulkan | 4484.09 | 131.16 | [llama.cpp discussion 10879](https://github.com/ggml-org/llama.cpp/discussions/10879) |
 
-Linux RADV is 42 % faster for prompt processing (pp512). Decode (tg128) on this PC is 6 % faster than the Linux row.
-The rows use different drivers, builds, dates and GPU tuning, so treat them as a range, not as a controlled test.
-Without flash attention this PC gives pp512 4365.78 and tg128 146.48.
-
-## Our changes
-
-The patches are in [patches/](patches/README.md), with the upstream source of each.
-0001 and 0002 are experiments that are off in all rows.
+Linux RADV is 42 % faster for prompt processing (pp512).
+This PC is 6 % faster for decode (tg128) than the Linux row.
+The rows differ in drivers, builds, dates, and GPU tuning, so treat them as a range, not a controlled test.
+Without flash attention, this PC gives pp512 4365.78 and tg128 146.48.
 
 ## Reproduce
 
@@ -150,17 +167,18 @@ The prompts are in [bench/prompts.json](bench/prompts.json).
 
 ## Limits
 
-- One PC and one GPU sample. The GPU runs a tuning profile for all rows: voltage offset -60 mV, power limit -30 %, VRAM 2800 MHz with fast timing.
-- The stock release is built with Clang. Our builds use MSVC 19.44.
+- One PC and one GPU sample. All rows use one GPU tuning profile: voltage offset -60 mV, power limit -30 %, VRAM 2800 MHz with fast timing.
+- The stock release uses Clang. Our builds use MSVC 19.44.
 - Speed with a draft model depends on the text. Code drafts well; prose drafts badly.
-- Temperature 0 and 512 tokens per request. Longer answers and sampling can change the numbers.
-- An earlier run ([results/2026-12-13](results/2026-12-13), rows S to P) is within 6 % of this run. A run on the morning of 2026-12-17 was about 30 % slower on all rows and is not used. During that run the Windows desktop compositor (dwm) used 2.4 GB of VRAM, and part of the server memory was in shared system memory.
+- Tests use temperature 0 and 512 tokens per request. Longer outputs and sampling can change the numbers.
+- An earlier run ([results/2026-12-13](results/2026-12-13), rows S to P) is within 6 % of this run. A run on the morning of 2026-12-17 was about 30 % slower on all rows and is excluded. During that run, the Windows desktop compositor (dwm) used 2.4 GB of VRAM, and part of the server memory moved to shared system memory.
 
 ## Also in this repository
 
-`local_agent.py` is the coding-agent runner that uses this server. Its pass rate on 10 private tasks is a smoke test, not a benchmark.
+`local_agent.py` is the coding-agent runner that uses this server.
+Its pass rate on 10 private tasks is a smoke test, not a benchmark.
 See [docs/harness.md](docs/harness.md).
 
 ## License
 
-MIT. See `LICENSE`. The patches from upstream pull requests keep their authors.
+MIT. See `LICENSE`. Patches from upstream pull requests keep their authors.

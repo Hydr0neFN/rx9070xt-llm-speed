@@ -68,8 +68,11 @@ def std7b():
     for ax, (key, title) in zip(axes, [('tg128', 'decode, tg128 (tok/s)'), ('pp512', 'prompt, pp512 (tok/s)')]):
         y = list(range(len(rows)))[::-1]
         for yi, r in zip(y, rows):
+            this_pc = 'this PC' in r['label']
             lin = r['os'] == 'Linux'
-            ax.barh(yi, r[key], height=0.62, color=SKY if lin else BLUE, hatch='///' if lin else None,
+            color = STOCK if this_pc else SKY if lin else BLUE
+            hatch = '///' if (lin and not this_pc) else None
+            ax.barh(yi, r[key], height=0.62, color=color, hatch=hatch,
                     edgecolor='white', linewidth=2)
             ax.text(r[key] * 1.01, yi, '%.0f' % r[key], va='center', color=TEXT, fontsize=9)
         ax.set_title(title, color=TEXT, fontsize=10, loc='left')
@@ -78,11 +81,13 @@ def std7b():
     axes[0].set_yticks(list(range(len(rows)))[::-1])
     axes[0].set_yticklabels(['%s  [%s]' % (r['label'], r['os']) for r in rows])
     from matplotlib.patches import Patch
-    fig.legend(handles=[Patch(facecolor=BLUE, label='Windows'), Patch(facecolor=SKY, hatch='///', edgecolor='white', label='Linux')],
-               loc='upper right', frameon=False, ncol=2)
+    fig.legend(handles=[Patch(facecolor=STOCK, label='this PC, stock llama.cpp b13023'),
+                        Patch(facecolor=BLUE, label='other user, Windows'),
+                        Patch(facecolor=SKY, hatch='///', edgecolor='white', label='other user, Linux')],
+               loc='upper left', bbox_to_anchor=(0.005, 0.92), frameon=False, ncol=3, fontsize=9)
     fig.suptitle('Standard llama.cpp Vulkan test: Llama 2 7B Q4_0, llama-bench -fa 1 (same model for every row)',
                  x=0.01, ha='left', color=TEXT, fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.tight_layout(rect=(0, 0, 1, 0.85))
     fig.savefig(os.path.join(IMG, 'linux-vs-windows.png'), dpi=150); plt.close(fig)
 
 
