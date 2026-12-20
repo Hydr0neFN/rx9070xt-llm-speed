@@ -83,10 +83,10 @@ Raw data: [results/2026-12-17-sweep](results/2026-12-17-sweep).
 
 - No setting beats the live setting on all loads.
 - At 3 and 4 requests, rows E, H, I, J, and P stay within 3 % of each other. That range is run-to-run noise.
-- Rows that draft at 3 or 4 busy slots (F, R, A, G) are 15 % to 43 % slower at those loads.
+- Rows that draft at 3 or 4 busy slots (F, R, A, G) are 15 % to 32 % slower on 3 mixed requests. On 4 mixed requests, R, A, and G are 28 % to 43 % slower, and F is level with P.
 - Row F (b3) is 7 % faster on 2 mixed requests (211.2 against 197.6). Not investigated.
-- Draft length 2 (A, J) is 13 % to 14 % slower on 1 code request. Draft length 4 or 5 (E, I) is 4 % slower on code and 12 % to 23 % slower on prose.
-- `--spec-draft-p-min 0.5` (G, H) is 8 % slower on code and 21 % to 23 % slower on prose. The default 0 is best.
+- Draft length 2 (A, J) is 13 % to 14 % slower on 1 code request. Draft length 4 or 5 (E, I) is 4 % slower on code and 13 % to 23 % slower on prose.
+- `--spec-draft-p-min 0.5` (G, H) is 8 % slower on code and 21 % to 24 % slower on prose. The default 0 is best.
 
 ### llama-bench, same model
 
@@ -104,7 +104,7 @@ Flags: `-fa 1 -ngl 99 -r 5`.
 
 The live server uses Qwen4-35B-A3B in `UD-IQ2_XXS` (11.9 GB shard 1).
 On a 16 GB GPU, 4 × 98K KV slots and DFlash2 leave room for this quant.
-The engram table stays on CPU/RAM.
+The engram stays on CPU/RAM.
 
 ## Quality: loss vs the original model
 
@@ -117,9 +117,15 @@ For comparison, `UD-Q8_K_XL` has mean KLD 0.0171 and top-1 agreement 95.5 %.
 
 ![Delta to original BF16 model and third-party ISTA IQ2_S bars](docs/img/quality-delta-to-og.png)
 
-`UD-IQ2_XXS` scores 93.6 % accuracy. BF16 scores 95.3 % (-1.8 points).
+`UD-IQ2_XXS` scores 93.6 % accuracy. BF16 scores 95.3 %. Unsloth gives the delta as -1.8 points (from unrounded values). Differences within about ±1 point are noise.
 Its BFCL delta against `UD-Q8_K_XL` is -1.0 points, with a 95 % CI from -4.0 to +2.0.
 The right panel shows a different third-party 2-bit quant (ISTA `IQ2_S` vs BF16) for context. Do not mix those bars with `UD-IQ2_XXS`.
+
+![Static quants (no imatrix) vs Unsloth UD quants (imatrix)](docs/img/quality-static-vs-ud.png)
+
+In the same Colab run ([k9_static_kld.csv](results/quality/k9_static_kld.csv), vs `UD-Q8_K_XL`, wikitext-2, 80 × 512), static quants lose far more quality than Unsloth UD quants: mean KLD is 2.15 for `Q2_K`, 1.18 for `Q3_K_M`, and 0.130 for `Q4_K_M`, against 0.241 for `UD-IQ2_XXS`, 0.123 for `UD-Q2_K_XL`, and 0.073 for `UD-Q3_K_XL`.
+Static `Q4_K_M` (33.6 GB) is worse than `UD-Q2_K_XL` (25.8 GB).
+The control `UD-IQ2_XXS` (0.2408) matches the older run (0.2423), and a `Q8_0` engram gives no gain over `IQ4_NL` (0.2412 vs 0.2420).
 
 ## Patch fidelity
 
@@ -161,7 +167,7 @@ Without flash attention, this PC gives pp512 4365.78 and tg128 146.48.
    ```
    python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model QWEN4.gguf --draft DFLASH2.gguf --out results/NEW --no-guard
    ```
-3. Draw the charts: `python plots/plot_bench.py results/NEW`.
+3. Draw the charts: `python plots/plot_bench.py results/NEW` and `python plots/plot_quality.py` (quality charts).
 
 The prompts are in [bench/prompts.json](bench/prompts.json).
 

@@ -6,6 +6,7 @@ Reads results/quality/*.csv and writes:
   docs/img/quality-delta-to-og.png
   docs/img/quality-our-check.png
   docs/img/quality-same-output.png
+  docs/img/quality-static-vs-ud.png
 """
 import csv
 import os
@@ -30,7 +31,11 @@ QDIR = os.path.join(ROOT, 'results', 'quality')
 UNSLOTH_CSV = os.path.join(QDIR, 'unsloth_quants.csv')
 ISTA_CSV = os.path.join(QDIR, 'ista_iq2s_delta.csv')
 K9_CSV = os.path.join(QDIR, 'k9_kld.csv')
+K9_STATIC_CSV = os.path.join(QDIR, 'k9_static_kld.csv')
 SHA_CSV = os.path.join(QDIR, 'output_sha.csv')
+
+STOCK_LIGHT = '#b0b0b0'  # lighter grey in #8c8c8c family for rows above the 16 GB-fit limit
+STOCK_LIGHT_LINE = '#c4c4c4'
 
 FIT_GB_MAX = 12.45  # Between UD-IQ2_XXS (11.9 GB) and UD-IQ2_XS (13.0 GB) on a 16 GB GPU.
 CELL_LABELS = [
@@ -160,7 +165,7 @@ def plot_kld_vs_size():
     )
     fig.text(
         0.01, 0.01,
-        'Source: Unsloth published table (unsloth.ai/docs/models/qwen4), 21 UD quants of Qwen4-35B-A3B vs BF16. Engram table stays on CPU/RAM.',
+        'Source: Unsloth published table (unsloth.ai/docs/models/qwen4), 21 UD quants of Qwen4-35B-A3B vs BF16. The engram stays on CPU/RAM.',
         color=TEXT2, fontsize=7.8,
     )
     fig.tight_layout(rect=(0, 0.035, 1, 0.87))
@@ -169,27 +174,37 @@ def plot_kld_vs_size():
 
 
 def plot_delta_to_og():
-    rows = _read_csv(UNSLOTH_CSV)
+    rows = [r for r in _read_csv(UNSLOTH_CSV) if (r.get('acc_delta_vs_bf16') or '').strip()]
+    rows.sort(key=lambda r: float(r['shard1_gb']))
     ista = _read_csv(ISTA_CSV)
 
+    # Place smallest quant at bottom (y=0) and largest (UD-Q8_K_XL) at top (y=n-1)
+    # so quants that exceed 16 GB sit literally above the limit line.
     n = len(rows)
-    y = np.arange(n)[::-1]
+    y = np.arange(n)
     quants = [r['quant'] for r in rows]
     ours_idx = next(i for i, r in enumerate(rows) if r['ours'] == '1')
     ours_y = y[ours_idx]
+    fit_rows = [i for i, r in enumerate(rows) if float(r['shard1_gb']) <= FIT_GB_MAX]
+    limit_y = max(fit_rows) + 0.5
 
     fig, (ax1, ax2) = plt.subplots(
-        1, 2, figsize=(13.2, 7.2),
+        1, 2, figsize=(13.2, 7.6),
         gridspec_kw={'width_ratios': [2.25, 1.0]},
     )
 
-    # Highlight our row subtly across the dot+CI plot.
+    # Subtle shade for rows above the 16 GB-fit limit + highlight our row.
+    ax1.axhspan(limit_y, n - 0.15, color=GRID, alpha=0.35, zorder=0)
+    ax1.axhline(limit_y, color=STOCK2, linewidth=1.1, linestyle=':', zorder=1)
+    ax1.text(-10.0, limit_y + 0.18, 'above: does not fit 16 GB',
+             color=TEXT2, fontsize=8.0, style='italic', va='bottom', ha='left')
     ax1.axhspan(ours_y - 0.45, ours_y + 0.45, color=OURS2, alpha=0.16, zorder=0)
     ax1.axvline(0.0, color=TEXT, linewidth=1.1, linestyle='--', zorder=1)
-    ax1.text(0.15, n - 0.35, 'OG (0)', color=TEXT, fontsize=7.8, va='bottom', ha='left')
+    ax1.text(0.15, n - 0.25, 'OG (0)', color=TEXT, fontsize=7.8, va='bottom', ha='left')
 
     for yi, r in zip(y, rows):
         is_ours = r['ours'] == '1'
+        above_fit = float(r['shard1_gb']) > FIT_GB_MAX
         acc_d = float(r['acc_delta_vs_bf16'])
         bfcl_d = _opt_float(r['bfcl_delta_vs_q8kxl'])
         bfcl_lo = _opt_float(r['bfcl_ci_lo'])
@@ -199,8 +214,13 @@ def plot_delta_to_og():
         ya = yi + (0.14 if bfcl_d is not None else 0.0)
         yb = yi - 0.14
 
-        col_a = OURS if is_ours else STOCK2
-        col_b = OURS if is_ours else STOCK
+        if is_ours:
+            col_a, col_b = OURS, OURS
+        elif above_fit:
+            col_a, col_b = STOCK_LIGHT, STOCK_LIGHT_LINE
+        else:
+            col_a, col_b = STOCK2, STOCK
+
         ax1.scatter([acc_d], [ya], s=68 if is_ours else 38, marker='o',
                     color=col_a, edgecolor='white', linewidth=0.9, zorder=4)
 
@@ -222,6 +242,8 @@ def plot_delta_to_og():
         if r['ours'] == '1':
             tick.set_fontweight('bold')
             tick.set_color(OURS)
+        elif float(r['shard1_gb']) > FIT_GB_MAX:
+            tick.set_color(STOCK)
     ax1.set_xlim(-10.2, 6.2)
     ax1.set_ylim(-0.7, n - 0.15)
     ax1.set_xlabel('points vs reference (0 = OG)')
@@ -233,13 +255,15 @@ def plot_delta_to_og():
     ax1.legend(
         handles=[
             plt.Line2D([0], [0], marker='o', linestyle='None', markerfacecolor=STOCK2,
-                       markeredgecolor='white', markersize=7, label='accuracy Δ vs BF16'),
+                       markeredgecolor='white', markersize=7, label='accuracy Δ vs BF16 (fits 16 GB)'),
+            plt.Line2D([0], [0], marker='o', linestyle='None', markerfacecolor=STOCK_LIGHT,
+                       markeredgecolor='white', markersize=7, label='accuracy Δ vs BF16 (> 16 GB)'),
             plt.Line2D([0], [0], marker='D', color=STOCK, markerfacecolor='white',
                        markeredgecolor=STOCK, markeredgewidth=1.5, markersize=6, label='BFCL Δ vs Q8_K_XL (95 % CI)'),
             plt.Line2D([0], [0], marker='o', linestyle='None', markerfacecolor=OURS,
                        markeredgecolor='white', markersize=8, label='UD-IQ2_XXS (our pick)'),
         ],
-        loc='lower left', frameon=True, facecolor='white', edgecolor=GRID, fontsize=8.2,
+        loc='upper left', frameon=True, facecolor='white', edgecolor=GRID, fontsize=8.0,
     )
 
     # Right panel: third-party ISTA IQ2_S per-benchmark bars vs BF16.
@@ -480,11 +504,152 @@ def plot_same_output(sha_csv=SHA_CSV, kld_csv=None):
     plt.close(fig)
 
 
+def plot_static_vs_ud():
+    """Compare static (no imatrix) vs Unsloth UD (imatrix) quants from our Colab run."""
+    rows = _read_csv(K9_STATIC_CSV)
+    ud = sorted([r for r in rows if r['kind'] == 'ud'], key=lambda r: float(r['file_gb']))
+    st = sorted([r for r in rows if r['kind'] == 'static'], key=lambda r: float(r['file_gb']))
+
+    ud_gb = np.array([float(r['file_gb']) for r in ud])
+    ud_kld = np.array([float(r['kld_mean']) for r in ud])
+    ud_top = np.array([float(r['same_top_pct']) for r in ud])
+
+    st_gb = np.array([float(r['file_gb']) for r in st])
+    st_kld = np.array([float(r['kld_mean']) for r in st])
+    st_top = np.array([float(r['same_top_pct']) for r in st])
+
+    pick = next(r for r in ud if r['quant'] == 'UD-IQ2_XXS')
+    pick_gb = float(pick['file_gb'])
+    pick_kld = float(pick['kld_mean'])
+    pick_top = float(pick['same_top_pct'])
+
+    # Label offsets (dx, dy, ha, va) tuned per panel to avoid collisions.
+    kld_offsets = {
+        'Q2_K': (0.45, 0.25, 'left', 'bottom'),
+        'Q3_K_M': (0.45, 0.12, 'left', 'bottom'),
+        'Q4_K_M': (0.0, 0.032, 'center', 'bottom'),
+        'UD-IQ2_XXS': (0.45, 0.075, 'left', 'bottom'),
+        'UD-Q2_K_XL': (0.15, 0.028, 'left', 'bottom'),
+        'UD-Q3_K_XL': (0.40, -0.012, 'left', 'top'),
+    }
+    top_offsets = {
+        'Q2_K': (0.55, -0.6, 'left', 'top'),
+        'Q3_K_M': (0.55, -0.8, 'left', 'top'),
+        'Q4_K_M': (0.0, -4.5, 'center', 'top'),
+        'UD-IQ2_XXS': (0.35, -5.0, 'left', 'top'),
+        'UD-Q2_K_XL': (0.0, 2.2, 'center', 'bottom'),
+        'UD-Q3_K_XL': (0.45, 1.4, 'left', 'bottom'),
+    }
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 4.9), sharex=True)
+
+    for ax in (ax1, ax2):
+        ax.set_xlim(20.4, 35.6)
+        ax.grid(True, which='major', color=GRID, linewidth=0.8, zorder=0)
+        ax.set_axisbelow(True)
+        ax.set_xlabel('file size (GB)')
+
+    # Left panel: mean KLD vs UD-Q8_K_XL (log scale, lower is better).
+    ax1.plot(ud_gb, ud_kld, color=STOCK, linestyle='-', linewidth=1.6, zorder=2)
+    ax1.scatter(ud_gb, ud_kld, s=46, marker='o', color=STOCK, edgecolor='white', linewidth=0.8, zorder=3)
+    ax1.plot(st_gb, st_kld, color=STOCK, linestyle='--', linewidth=1.6, zorder=2)
+    ax1.scatter(st_gb, st_kld, s=48, marker='s', facecolor='white', edgecolor=STOCK, linewidth=1.6, zorder=3)
+    ax1.scatter([pick_gb], [pick_kld], s=110, marker='o', color=OURS, edgecolor='white', linewidth=1.3, zorder=5)
+
+    ax1.set_yscale('log')
+    ax1.set_ylim(0.04, 3.6)
+    ax1.yaxis.set_major_locator(FixedLocator([0.05, 0.1, 0.2, 0.5, 1.0, 2.0]))
+    ax1.yaxis.set_major_formatter(FixedFormatter(['0.05', '0.10', '0.20', '0.50', '1.00', '2.00']))
+    ax1.yaxis.set_minor_formatter(FixedFormatter([]))
+    ax1.set_ylabel('mean KLD vs UD-Q8_K_XL (log scale, lower is better)')
+    ax1.set_title('Mean KLD vs UD-Q8_K_XL (log scale)', color=TEXT, fontsize=10, loc='left')
+
+    for r in rows:
+        name = r['quant']
+        xg, yk = float(r['file_gb']), float(r['kld_mean'])
+        dx, dy, ha, va = kld_offsets[name]
+        if name == 'UD-IQ2_XXS':
+            txt = f'{name}\nour pick ({yk:.3f})'
+            col, fw = OURS, 'bold'
+        else:
+            txt = f'{name} ({yk:.3f})' if yk < 1.0 else f'{name} ({yk:.2f})'
+            col, fw = TEXT2, 'normal'
+        ax1.annotate(
+            txt, xy=(xg, yk), xytext=(xg + dx, yk + dy),
+            color=col, fontsize=8.0 if name != 'UD-IQ2_XXS' else 8.3,
+            fontweight=fw, ha=ha, va=va,
+            arrowprops=dict(arrowstyle='-', color=OURS if name == 'UD-IQ2_XXS' else GRID, lw=0.9),
+        )
+
+    ax1.annotate(
+        'Q8_0 engram instead of IQ4_NL:\nKLD 0.2412 vs 0.2420 in one\npaired local run = no gain',
+        xy=(pick_gb, pick_kld), xytext=(20.7, 0.045),
+        color=TEXT2, fontsize=7.6, ha='left', va='bottom',
+        bbox=dict(boxstyle='round,pad=0.3', facecolor='white', edgecolor=GRID, linewidth=0.9),
+        arrowprops=dict(arrowstyle='-', color=STOCK, lw=0.8, linestyle=':'),
+    )
+
+    # Right panel: top-1 agreement % vs UD-Q8_K_XL (higher is better).
+    ax2.plot(ud_gb, ud_top, color=STOCK, linestyle='-', linewidth=1.6, zorder=2)
+    ax2.scatter(ud_gb, ud_top, s=46, marker='o', color=STOCK, edgecolor='white', linewidth=0.8, zorder=3)
+    ax2.plot(st_gb, st_top, color=STOCK, linestyle='--', linewidth=1.6, zorder=2)
+    ax2.scatter(st_gb, st_top, s=48, marker='s', facecolor='white', edgecolor=STOCK, linewidth=1.6, zorder=3)
+    ax2.scatter([pick_gb], [pick_top], s=110, marker='o', color=OURS, edgecolor='white', linewidth=1.3, zorder=5)
+
+    ax2.set_ylim(42.0, 96.0)
+    ax2.set_ylabel('top-1 agreement vs UD-Q8_K_XL (%)')
+    ax2.set_title('Top-1 token agreement vs UD-Q8_K_XL', color=TEXT, fontsize=10, loc='left')
+
+    for r in rows:
+        name = r['quant']
+        xg, yt = float(r['file_gb']), float(r['same_top_pct'])
+        dx, dy, ha, va = top_offsets[name]
+        if name == 'UD-IQ2_XXS':
+            txt = f'{name}\nour pick ({yt:.1f} %)'
+            col, fw = OURS, 'bold'
+        else:
+            txt = f'{name} ({yt:.1f} %)'
+            col, fw = TEXT2, 'normal'
+        ax2.annotate(
+            txt, xy=(xg, yt), xytext=(xg + dx, yt + dy),
+            color=col, fontsize=8.0 if name != 'UD-IQ2_XXS' else 8.3,
+            fontweight=fw, ha=ha, va=va,
+            arrowprops=dict(arrowstyle='-', color=OURS if name == 'UD-IQ2_XXS' else GRID, lw=0.9),
+        )
+
+    fig.legend(
+        handles=[
+            plt.Line2D([0], [0], marker='o', linestyle='-', color=STOCK, markerfacecolor=STOCK,
+                       markeredgecolor='white', markersize=6.5, linewidth=1.6, label='Unsloth UD (imatrix)'),
+            plt.Line2D([0], [0], marker='s', linestyle='--', color=STOCK, markerfacecolor='white',
+                       markeredgecolor=STOCK, markeredgewidth=1.5, markersize=6.5, linewidth=1.6,
+                       label='static, no imatrix (llama-quantize default recipe)'),
+            plt.Line2D([0], [0], marker='o', linestyle='None', markerfacecolor=OURS,
+                       markeredgecolor='white', markersize=9, label='UD-IQ2_XXS (our pick)'),
+        ],
+        loc='upper left', bbox_to_anchor=(0.01, 0.92), frameon=False, ncol=3, fontsize=8.8,
+    )
+    fig.suptitle(
+        'Static quants lose far more: Q3_K_M KLD 1.18 vs UD-Q3_K_XL 0.073',
+        x=0.01, ha='left', color=TEXT, fontsize=11,
+    )
+    fig.text(
+        0.01, 0.01,
+        'Source: results/quality/k9_static_kld.csv (Colab k9st-202612201435; KLD vs UD-Q8_K_XL, wikitext-2, 80 × 512). '
+        'Static = requantized from UD-Q8_K_XL, no imatrix.',
+        color=TEXT2, fontsize=7.6,
+    )
+    fig.tight_layout(rect=(0, 0.035, 1, 0.87))
+    fig.savefig(os.path.join(IMG, 'quality-static-vs-ud.png'), dpi=150)
+    plt.close(fig)
+
+
 def main():
     plot_kld_vs_size()
     plot_delta_to_og()
     plot_our_check()
     plot_same_output()
+    plot_static_vs_ud()
     print('wrote quality charts to', IMG)
 
 

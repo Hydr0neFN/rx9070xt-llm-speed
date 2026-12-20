@@ -83,10 +83,10 @@ patch 放在 [patches/](patches/README.md)，每個都有標註上游來源。
 
 - 沒有任何一組設定在所有負載都贏過上線設定。
 - 3、4 個請求時，E、H、I、J、P 這幾組差距不到 3 %，在誤差範圍內。
-- 3、4 個 slot 在忙還繼續 draft 的設定（F、R、A、G），在那些負載會慢 15 % 到 43 %。
+- 3、4 個 slot 在忙還繼續 draft 的設定（F、R、A、G），在 3 個混合請求會慢 15 % 到 32 %。到了 4 個混合請求，R、A、G 慢 28 % 到 43 %，F 跟 P 差不多。
 - F 列（b3）在 2 個混合請求時快 7 %（211.2 對 197.6），原因還沒查。
-- draft 長度 2（A、J）在單一程式碼請求慢 13 % 到 14 %。長度 4、5（E、I）在程式碼慢 4 %，文章慢 12 % 到 23 %。
-- `--spec-draft-p-min 0.5`（G、H）在程式碼慢 8 %，文章慢 21 % 到 23 %。預設值 0 最好。
+- draft 長度 2（A、J）在單一程式碼請求慢 13 % 到 14 %。長度 4、5（E、I）在程式碼慢 4 %，文章慢 13 % 到 23 %。
+- `--spec-draft-p-min 0.5`（G、H）在程式碼慢 8 %，文章慢 21 % 到 24 %。預設值 0 最好。
 
 ### llama-bench，同一個模型
 
@@ -104,7 +104,7 @@ patch 放在 [patches/](patches/README.md)，每個都有標註上游來源。
 
 目前上線的 server 用 Qwen4-35B-A3B 的 `UD-IQ2_XXS`（shard 1 有 11.9 GB）。
 16 GB 顯卡扣掉 4 × 98K KV 和 DFlash2 之後，剛好塞得下這個量化。
-engram table 放在 CPU/RAM。
+engram 放在 CPU/RAM。
 
 ## 品質：相較原始模型的損失
 
@@ -117,9 +117,15 @@ engram table 放在 CPU/RAM。
 
 ![相對 BF16 的分數差距與第三方 ISTA IQ2_S 比較](docs/img/quality-delta-to-og.png)
 
-`UD-IQ2_XXS` 的準確率是 93.6 %，BF16 是 95.3 %（少 1.8 分）。
+`UD-IQ2_XXS` 的準確率是 93.6 %，BF16 是 95.3 %。Unsloth 用四捨五入前的數字算，列出的差距是 -1.8 分。差距在 ±1 分左右以內都算雜訊。
 BFCL 相對 `UD-Q8_K_XL` 差 -1.0 分，95 % 信賴區間是 -4.0 到 +2.0。
 右圖放的是另一個第三方 2-bit 量化（ISTA `IQ2_S` 對 BF16）只當參考，不要和 `UD-IQ2_XXS` 混在一起比較。
+
+![static 量化（無 imatrix）與 Unsloth UD 量化（有 imatrix）比較](docs/img/quality-static-vs-ud.png)
+
+同一輪 Colab 測試（[k9_static_kld.csv](results/quality/k9_static_kld.csv)，對 `UD-Q8_K_XL`，wikitext-2，80 × 512）裡，沒做 imatrix 的 static 量化損失大很多。平均 KLD：`Q2_K` 2.15、`Q3_K_M` 1.18、`Q4_K_M` 0.130，對比 `UD-IQ2_XXS` 0.241、`UD-Q2_K_XL` 0.123、`UD-Q3_K_XL` 0.073。
+33.6 GB 的 static `Q4_K_M`，還是輸給 25.8 GB 的 `UD-Q2_K_XL`。
+對照組 `UD-IQ2_XXS`（0.2408）跟前一輪的 0.2423 一致。把 engram 從 `IQ4_NL` 換成 `Q8_0` 也沒有比較好（0.2412 對 0.2420）。
 
 ## Patch 一致性
 
@@ -161,7 +167,7 @@ BFCL 相對 `UD-Q8_K_XL` 差 -1.0 分，95 % 信賴區間是 -4.0 到 +2.0。
    ```
    python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model QWEN4.gguf --draft DFLASH2.gguf --out results/NEW --no-guard
    ```
-3. 畫圖：`python plots/plot_bench.py results/NEW`。
+3. 畫圖：`python plots/plot_bench.py results/NEW`，品質圖用 `python plots/plot_quality.py`。
 
 prompt 放在 [bench/prompts.json](bench/prompts.json)。
 
