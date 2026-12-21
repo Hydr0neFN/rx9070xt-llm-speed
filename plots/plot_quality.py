@@ -7,6 +7,7 @@ Reads results/quality/*.csv and writes:
   docs/img/quality-our-check.png
   docs/img/quality-same-output.png
   docs/img/quality-static-vs-ud.png
+  docs/img/quality-speed-vs-quality.png
 """
 import csv
 import os
@@ -33,6 +34,9 @@ ISTA_CSV = os.path.join(QDIR, 'ista_iq2s_delta.csv')
 K9_CSV = os.path.join(QDIR, 'k9_kld.csv')
 K9_STATIC_CSV = os.path.join(QDIR, 'k9_static_kld.csv')
 SHA_CSV = os.path.join(QDIR, 'output_sha.csv')
+KLD_STOCK_CSV = os.path.join(QDIR, 'kld_vs_stock.csv')
+LB_QUANT_CSV = os.path.join(QDIR, 'llama_bench_by_quant.csv')
+TASK_RUN_CSV = os.path.join(QDIR, 'task_run.csv')
 
 STOCK_LIGHT = '#b0b0b0'  # lighter grey in #8c8c8c family for rows above the 16 GB-fit limit
 STOCK_LIGHT_LINE = '#c4c4c4'
@@ -476,29 +480,66 @@ def plot_same_output(sha_csv=SHA_CSV, kld_csv=None):
 
     if ax_kld is not None:
         kld_rows = _read_csv(kld_csv)
+        case_meta = {
+            'ours_vs_stock': ('our build vs stock\nb13023', OURS, '0 (same top-1 100 %)'),
+            'kv_f16_vs_q5_0': ('KV f16 vs q5_0\n(stock)', STOCK2, None),
+            'ub1_vs_ub512': ('-ub 1 vs -ub 512\n(stock)', STOCK2, None),
+            'quant_iq2xxs_vs_bf16': ('UD-IQ2_XXS vs BF16\n(the quant itself, for scale)', STOCK, None),
+        }
+        floor = 1e-3
         yk = np.arange(len(kld_rows))[::-1]
-        vals = [float(r['kld']) for r in kld_rows]
-        labs = [r['label'] for r in kld_rows]
-        cols = [OURS if r.get('ours') == '1' else STOCK2 if r.get('kind') == 'setting' else STOCK for r in kld_rows]
-        ax_kld.barh(yk, vals, height=0.58, color=cols, edgecolor='white', linewidth=1.2)
+        labs, cols, annots = [], [], []
+        bar_vals = []
+        for r in kld_rows:
+            case = r['case']
+            val = float(r['kld_mean'])
+            top_pct = float(r['same_top_pct'])
+            lab, col, custom_txt = case_meta.get(case, (case, STOCK, None))
+            labs.append(lab)
+            cols.append(col)
+            bar_vals.append(val)
+            annots.append(custom_txt if custom_txt is not None else f'{val:.4f} ({top_pct:.1f} %)')
+
+        for yi, val, col, txt in zip(yk, bar_vals, cols, annots):
+            if val <= 0.0:
+                ax_kld.scatter([floor], [yi], s=78, marker='o', color=col,
+                               edgecolor='white', linewidth=1.1, zorder=4, clip_on=False)
+                ax_kld.text(floor * 1.28, yi, txt, va='center', ha='left',
+                            fontsize=8.2, color=col, fontweight='bold')
+            else:
+                ax_kld.barh([yi], [val], height=0.55, color=col, edgecolor='white', linewidth=1.2, zorder=3)
+                ax_kld.text(val * 1.18, yi, txt, va='center', ha='left',
+                            fontsize=8.0, color=TEXT)
+
         ax_kld.set_xscale('log')
+        ax_kld.set_xlim(floor, 2.2)
+        ax_kld.xaxis.set_major_locator(FixedLocator([0.001, 0.01, 0.1]))
+        ax_kld.xaxis.set_major_formatter(FixedFormatter(['0.001', '0.01', '0.10']))
+        ax_kld.xaxis.set_minor_formatter(FixedFormatter([]))
         ax_kld.set_yticks(yk)
-        ax_kld.set_yticklabels(labs, fontsize=8.5)
-        ax_kld.set_xlabel('mean KLD vs stock b13023 (log scale)')
+        ax_kld.set_yticklabels(labs, fontsize=8.3)
+        for tick, r in zip(ax_kld.get_yticklabels(), kld_rows):
+            if r['case'] == 'ours_vs_stock':
+                tick.set_fontweight('bold')
+                tick.set_color(OURS)
+        ax_kld.set_xlabel('mean KLD vs stock b13023 (log scale, lower is better)')
         ax_kld.xaxis.grid(True, color=GRID, linewidth=0.8)
         ax_kld.set_axisbelow(True)
-        ax_kld.set_title('KLD vs stock b13023', color=TEXT, fontsize=10, loc='left')
+        ax_kld.set_title('Mean KLD vs stock b13023 (log scale)', color=TEXT, fontsize=10, loc='left')
 
     fig.suptitle(
-        'Our build changes speed, not answers: K = N and D = B = P = Q on 4/4 prompts',
+        'Our build changes speed, not answers: K = N, D = B = P = Q, KLD 0 vs stock',
         x=0.01, ha='left', color=TEXT, fontsize=11,
     )
     dates_str = ' and '.join(sorted(dates_checked))
-    fig.text(
-        0.01, 0.015,
-        f'Source: results/quality/output_sha.csv (512-tok greedy SHA, temp 0; repeats match on {dates_str}). Same colour = identical output.',
-        color=TEXT2, fontsize=7.6,
+    src_note = (
+        f'Sources: output_sha.csv (512-tok greedy SHA, temp 0; repeats match on {dates_str}; same colour = identical output)'
     )
+    if ax_kld is not None:
+        src_note += ' · kld_vs_stock.csv (ours -0.000011, rounding; at floor).'
+    else:
+        src_note += '.'
+    fig.text(0.01, 0.015, src_note, color=TEXT2, fontsize=7.6)
     fig.tight_layout(rect=(0, 0.04, 1, 0.85))
     fig.savefig(os.path.join(IMG, 'quality-same-output.png'), dpi=150)
     plt.close(fig)
@@ -644,12 +685,200 @@ def plot_static_vs_ud():
     plt.close(fig)
 
 
+def plot_speed_vs_quality():
+    """Draw chart 5: llama-bench tg128 vs KLD (left) and task_run tasks/h vs pass % (right)."""
+    unsloth = {r['quant']: r for r in _read_csv(UNSLOTH_CSV)}
+    lb_raw = _read_csv(LB_QUANT_CSV)
+    task_raw = _read_csv(TASK_RUN_CSV)
+
+    # tg128 row per quant from llama_bench_by_quant.csv. A quant in the task run
+    # uses the ncmoe of the live settings (16 GB, 4 x 98K KV + DFlash2); the
+    # others use their best row (short llama-bench context).
+    live_ncmoe = {r['quant']: int(r['ncmoe']) for r in task_raw}
+    best_lb = {}
+    for r in lb_raw:
+        q = r['quant']
+        tg = float(r['tg128'])
+        if q in live_ncmoe and int(r['ncmoe']) != live_ncmoe[q]:
+            continue
+        if q not in best_lb or tg > best_lb[q]['tg128']:
+            best_lb[q] = {
+                'quant': q,
+                'ncmoe': int(r['ncmoe']),
+                'pp512': float(r['pp512']),
+                'tg128': tg,
+                'kld': float(unsloth[q]['kld_vs_bf16']),
+            }
+    lb_pts = list(best_lb.values())
+
+    # Pareto front: faster (higher tg128) and lower KLD.
+    pareto = []
+    min_kld = float('inf')
+    for p in sorted(lb_pts, key=lambda d: d['tg128'], reverse=True):
+        if p['kld'] < min_kld:
+            pareto.append(p)
+            min_kld = p['kld']
+
+    # Group task_run rows by quant.
+    task_by_q = {}
+    for r in task_raw:
+        q = r['quant']
+        task_by_q.setdefault(q, []).append({
+            'pass': int(r['pass']),
+            'ncmoe': int(r['ncmoe']),
+            'tph': float(r['c1_tasks_per_h']),
+            'pct': int(r['c1_pass']) / int(r['n']) * 100.0,
+        })
+
+    def _mean(q, key):
+        rows = task_by_q[q]
+        return sum(d[key] for d in rows) / len(rows)
+
+    q2_tph, q4_tph = _mean('UD-IQ2_XXS', 'tph'), _mean('UD-Q4_K_XL', 'tph')
+    q2_pct, q4_pct = _mean('UD-IQ2_XXS', 'pct'), _mean('UD-Q4_K_XL', 'pct')
+    tph_ratio = q2_tph / q4_tph
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.1))
+
+    # Left panel: llama-bench tg128 vs Unsloth KLD (log, inverted so better is up).
+    ax1.plot([p['tg128'] for p in pareto], [p['kld'] for p in pareto],
+             color=STOCK, linestyle='--', linewidth=1.1, zorder=1)
+
+    left_offsets = {
+        'UD-IQ1_M': (0, -11, 'center', 'top', False),
+        'UD-IQ2_XXS': (-24, -22, 'right', 'top', True),
+        'UD-IQ2_XS': (18, 22, 'left', 'bottom', True),
+        'UD-IQ2_S': (4, 14, 'center', 'bottom', True),
+        'UD-IQ3_XXS': (10, 8, 'left', 'bottom', False),
+        'UD-Q3_K_XL': (-6, -12, 'right', 'top', False),
+        'UD-Q4_K_XL': (10, 0, 'left', 'center', False),
+    }
+
+    for p in lb_pts:
+        q = p['quant']
+        is_ours = q == 'UD-IQ2_XXS'
+        on_gpu = p['ncmoe'] == 0
+        col = OURS if is_ours else STOCK2
+        fc = col if on_gpu else 'white'
+        ec = 'white' if (on_gpu and not is_ours) else col
+        sz = 135 if is_ours else 62
+        ax1.scatter([p['tg128']], [p['kld']], s=sz, marker='o',
+                    facecolor=fc, edgecolor=ec, linewidth=1.6 if not on_gpu else 1.1,
+                    zorder=5 if is_ours else 3)
+        dx, dy, ha, va, arrow = left_offsets[q]
+        label = q if on_gpu else f"{q}\nncmoe {p['ncmoe']}"
+        if is_ours:
+            label = f"{q}\n(our pick)"
+        arrow_kw = dict(arrowstyle='-', color=OURS if is_ours else STOCK, lw=0.9) if arrow else None
+        ax1.annotate(
+            label, xy=(p['tg128'], p['kld']), xytext=(dx, dy),
+            textcoords='offset points', ha=ha, va=va,
+            fontsize=8.3 if is_ours else 7.8,
+            fontweight='bold' if is_ours else 'normal',
+            color=OURS if is_ours else TEXT2,
+            arrowprops=arrow_kw,
+        )
+
+    ax1.set_yscale('log')
+    ax1.set_ylim(0.38, 0.025)  # inverted: lower KLD (better) is up
+    ax1.yaxis.set_major_locator(FixedLocator([0.03, 0.05, 0.1, 0.2, 0.3]))
+    ax1.yaxis.set_major_formatter(FixedFormatter(['0.03', '0.05', '0.10', '0.20', '0.30']))
+    ax1.yaxis.set_minor_formatter(FixedFormatter([]))
+    ax1.set_xlim(32, 160)
+    ax1.set_xlabel('llama-bench tg128 (tok/s, higher is better)')
+    ax1.set_ylabel('Unsloth KLD vs BF16 (log scale, better is up)')
+    ax1.grid(True, which='major', color=GRID, linewidth=0.8, zorder=0)
+    ax1.set_axisbelow(True)
+    ax1.set_title('Decode speed vs KLD (ncmoe of the live settings)', color=TEXT, fontsize=10, loc='left')
+
+    # Right panel: live agent tasks/h vs pass % (pass 1 & pass 2 joined, mean main marker).
+    right_offsets = {
+        'UD-IQ2_XXS': (-12, 0, 'right', 'center'),
+        'UD-IQ2_S': (14, -10, 'left', 'top'),
+        'UD-IQ3_XXS': (10, 8, 'left', 'bottom'),
+        'UD-Q4_K_XL': (-2, -14, 'left', 'top'),
+    }
+
+    for q, rows in task_by_q.items():
+        rows = sorted(rows, key=lambda d: d['pass'])
+        is_ours = q == 'UD-IQ2_XXS'
+        ncmoe = rows[0]['ncmoe']
+        on_gpu = ncmoe == 0
+        col = OURS if is_ours else STOCK2
+        xs = [d['tph'] for d in rows]
+        ys = [d['pct'] for d in rows]
+        xm, ym = float(np.mean(xs)), float(np.mean(ys))
+
+        ax2.plot(xs, ys, color=col, linewidth=1.2, alpha=0.65, zorder=2)
+        ax2.scatter(xs, ys, s=22, marker='o',
+                    facecolor=col if on_gpu else 'white',
+                    edgecolor=col, linewidth=1.1, alpha=0.75, zorder=3)
+        ax2.scatter([xm], [ym], s=135 if is_ours else 66, marker='o',
+                    facecolor=col if on_gpu else 'white',
+                    edgecolor='white' if (on_gpu and is_ours) else col,
+                    linewidth=1.2 if is_ours else 1.7, zorder=5 if is_ours else 4)
+
+        dx, dy, ha, va = right_offsets[q]
+        if is_ours:
+            label = f"{q}\n(our pick, {ym:.1f} %)"
+        else:
+            label = f"{q}\nncmoe {ncmoe} ({ym:.1f} %)"
+        ax2.annotate(
+            label, xy=(xm, ym), xytext=(dx, dy),
+            textcoords='offset points', ha=ha, va=va,
+            fontsize=8.3 if is_ours else 7.8,
+            fontweight='bold' if is_ours else 'normal',
+            color=OURS if is_ours else TEXT2,
+        )
+
+    ax2.set_xlim(15, 325)
+    ax2.set_ylim(58, 92)
+    ax2.set_xlabel('c1 tasks per hour (higher is better)')
+    ax2.set_ylabel('c1 pass rate (%, of 36 tasks)')
+    ax2.grid(True, which='major', color=GRID, linewidth=0.8, zorder=0)
+    ax2.set_axisbelow(True)
+    ax2.set_title('Real task throughput vs pass rate (c1, 2 passes)', color=TEXT, fontsize=10, loc='left')
+
+    fig.legend(
+        handles=[
+            plt.Line2D([0], [0], marker='o', linestyle='None', markerfacecolor=OURS,
+                       markeredgecolor='white', markersize=9, label='UD-IQ2_XXS (our pick, ncmoe 0)'),
+            plt.Line2D([0], [0], marker='o', linestyle='None', markerfacecolor=STOCK2,
+                       markeredgecolor='white', markersize=7, label='other quant, ncmoe 0 (all on GPU)'),
+            plt.Line2D([0], [0], marker='o', linestyle='None', markerfacecolor='white',
+                       markeredgecolor=STOCK2, markeredgewidth=1.6, markersize=7,
+                       label='experts on CPU (ncmoe > 0)'),
+            plt.Line2D([0], [0], linestyle='--', color=STOCK, linewidth=1.2,
+                       label='Pareto front (left)'),
+            plt.Line2D([0], [0], marker='o', linestyle='-', color=STOCK, markerfacecolor='white',
+                       markeredgecolor=STOCK, markersize=4.5, linewidth=1.0,
+                       label='pass 1 & pass 2 → mean (right)'),
+        ],
+        loc='upper left', bbox_to_anchor=(0.01, 0.92), frameon=False, ncol=3, fontsize=8.3,
+    )
+    fig.suptitle(
+        f'UD-IQ2_XXS runs {tph_ratio:.1f}× more tasks/h than UD-Q4_K_XL '
+        f'({q2_tph:.0f} vs {q4_tph:.0f}) with similar pass rate ({q2_pct:.1f} % vs {q4_pct:.1f} %)',
+        x=0.01, ha='left', color=TEXT, fontsize=11,
+    )
+    fig.text(
+        0.01, 0.01,
+        '36 private agent tasks, live lq settings, 2 passes; prompts not published. Left: task-run quants at their live ncmoe, others at their best llama-bench row. '
+        'Sources: llama_bench_by_quant.csv, unsloth_quants.csv, task_run.csv.',
+        color=TEXT2, fontsize=7.6,
+    )
+    fig.tight_layout(rect=(0, 0.035, 1, 0.84))
+    fig.savefig(os.path.join(IMG, 'quality-speed-vs-quality.png'), dpi=150)
+    plt.close(fig)
+
+
 def main():
     plot_kld_vs_size()
     plot_delta_to_og()
     plot_our_check()
-    plot_same_output()
+    plot_same_output(kld_csv=KLD_STOCK_CSV)
     plot_static_vs_ud()
+    plot_speed_vs_quality()
     print('wrote quality charts to', IMG)
 
 

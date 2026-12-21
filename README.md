@@ -106,6 +106,18 @@ The live server uses Qwen4-35B-A3B in `UD-IQ2_XXS` (11.9 GB shard 1).
 On a 16 GB GPU, 4 × 98K KV slots and DFlash2 leave room for this quant.
 The engram stays on CPU/RAM.
 
+![Decode speed vs KLD and real task throughput vs pass rate](docs/img/quality-speed-vs-quality.png)
+
+| quant | ncmoe | c1 pass (of 36) | c4 pass (of 36) | c1 median s/task | c1 tasks/h | gen tok/s c1 |
+|---|---|---|---|---|---|---|
+| `UD-IQ2_XXS` | 0 | 28 + 31 | 29 + 31 | 6.9 / 9.3 | 271.1 / 294.2 | 116.3 / 110.1 |
+| `UD-IQ2_S` | 2 | 23 + 25 | 29 + 27 | 12.8 / 12.1 | 172.1 / 187.0 | 78.1 / 80.3 |
+| `UD-IQ3_XXS` | 10 | 28 + 29 | 27 + 26 | 43.4 / 38.2 | 58.4 / 58.8 | 24.8 / 26.5 |
+| `UD-Q4_K_XL` | 20 | 28 + 28 | 28 + 27 | 59.5 / 54.4 | 43.3 / 42.5 | 16.5 / 17.3 |
+
+Across 2 passes of 36 private agent tasks (pass 1 / pass 2 shown; [task_run.csv](results/quality/task_run.csv), [llama_bench_by_quant.csv](results/quality/llama_bench_by_quant.csv)), `UD-IQ2_XXS` finishes 6.6× more c1 tasks per hour than `UD-Q4_K_XL` (283 vs 43 on average) with a similar pass rate (59/72 vs 56/72).
+It keeps all experts on the GPU (`ncmoe` 0); larger quants move experts to CPU and lose most of their throughput.
+
 ## Quality: loss vs the original model
 
 Sources: [Unsloth Qwen4 table](https://unsloth.ai/docs/models/qwen4) ([unsloth_quants.csv](results/quality/unsloth_quants.csv)) and third-party [ISTA IQ2_S GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) ([ista_iq2s_delta.csv](results/quality/ista_iq2s_delta.csv)).
@@ -141,6 +153,7 @@ For `UD-IQ2_XXS`, the distribution has a long tail: median 0.110, mean 0.242, p9
 
 With the same KV type and draft mode, our build produces the exact same 512-token greedy output as stock on 4/4 prompts (`K = N`, `D = B = P = Q`).
 Every repeated row matches across both 2026-12-13 and 2026-12-17.
+Measured as mean KLD against stock b13023 ([kld_vs_stock.csv](results/quality/kld_vs_stock.csv)), our build is 0 (100 % same top-1), smaller than changing KV cache to f16 (0.0097) or `-ub 1` (0.0091).
 
 ## Linux vs Windows
 

@@ -1,0 +1,5 @@
+case,kld_mean,same_top_pct,note
+ours_vs_stock,0.0,100.000,our build (patches 0003-0006) vs stock b13023; measured -0.000011 (rounding)
+kv_f16_vs_q5_0,0.009655,95.392,stock: KV cache f16 vs q5_0
+ub1_vs_ub512,0.009131,95.706,stock: -ub 1 vs -ub 512 batch numerics
+quant_iq2xxs_vs_bf16,0.1935,84.0,UD-IQ2_XXS vs BF16 (Unsloth table) for scale

@@ -106,6 +106,18 @@ patch 放在 [patches/](patches/README.md)，每個都有標註上游來源。
 16 GB 顯卡扣掉 4 × 98K KV 和 DFlash2 之後，剛好塞得下這個量化。
 engram 放在 CPU/RAM。
 
+![各量化的生成速度對 KLD，以及實際任務吞吐量對通過率](docs/img/quality-speed-vs-quality.png)
+
+| quant | ncmoe | c1 通過（滿分 36） | c4 通過（滿分 36） | c1 中位數秒數/題 | c1 題/小時 | gen tok/s c1 |
+|---|---|---|---|---|---|---|
+| `UD-IQ2_XXS` | 0 | 28 + 31 | 29 + 31 | 6.9 / 9.3 | 271.1 / 294.2 | 116.3 / 110.1 |
+| `UD-IQ2_S` | 2 | 23 + 25 | 29 + 27 | 12.8 / 12.1 | 172.1 / 187.0 | 78.1 / 80.3 |
+| `UD-IQ3_XXS` | 10 | 28 + 29 | 27 + 26 | 43.4 / 38.2 | 58.4 / 58.8 | 24.8 / 26.5 |
+| `UD-Q4_K_XL` | 20 | 28 + 28 | 28 + 27 | 59.5 / 54.4 | 43.3 / 42.5 | 16.5 / 17.3 |
+
+在 36 道私有 agent 任務跑 2 輪的結果裡（表中列出第 1 輪 / 第 2 輪，資料見 [task_run.csv](results/quality/task_run.csv)、[llama_bench_by_quant.csv](results/quality/llama_bench_by_quant.csv)），`UD-IQ2_XXS` 每小時完成的 c1 任務數是 `UD-Q4_K_XL` 的 6.6 倍（平均 283 對 43），通過數也相近（59/72 對 56/72）。
+它能把 expert 全放進 VRAM（`ncmoe` 0）；更大的量化要把部分 expert 搬到 CPU，吞吐量會掉很多。
+
 ## 品質：相較原始模型的損失
 
 資料來源：[Unsloth Qwen4 表格](https://unsloth.ai/docs/models/qwen4)（[unsloth_quants.csv](results/quality/unsloth_quants.csv)），以及第三方 [ISTA IQ2_S GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)（[ista_iq2s_delta.csv](results/quality/ista_iq2s_delta.csv)）。
@@ -141,6 +153,7 @@ BFCL 相對 `UD-Q8_K_XL` 差 -1.0 分，95 % 信賴區間是 -4.0 到 +2.0。
 
 只要 KV 格式和 draft 模式一樣，我們的 build 在 4/4 個 prompt 上都會吐出跟官方版一模一樣的 512-token greedy 輸出（`K = N`，`D = B = P = Q`）。
 2026-12-13 和 2026-12-17 兩次重跑，每一列都完全吻合。
+用平均 KLD 跟官方版 b13023 比（[kld_vs_stock.csv](results/quality/kld_vs_stock.csv)），我們的 build 是 0（top-1 100 % 一致），比 KV 改成 f16（0.0097）或改用 `-ub 1`（0.0091）造成的差距還小。
 
 ## Linux 和 Windows 比較
 
