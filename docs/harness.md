@@ -16,24 +16,17 @@ main [README](../README.md) come from the server that this runner talks to.
 
 ## How it works
 
+```mermaid
+flowchart TD
+  I["task.md + --src repo"] --> C["Copy to scratch/work<br/>git baseline, protected files saved"]
+  C --> O["opencode run<br/>shell allowlist, step cap, timeout"]
+  O <--> S["llama-server, local GPU"]
+  O --> K["--check command + optional verify.py"]
+  K --> A["Audit: files written outside scratch"]
+  A --> R["result.json: status, check tail,<br/>denied commands, escapes, patch"]
 ```
- task.md + --src repo
-        |
-        v
- [copy] ---> scratch/work  (git baseline, protected files saved)
-        |
-        v
- [opencode run] <--> llama-server (OpenAI-compatible, local GPU)
-        |   shell allowlist, step cap, timeout, stop after first green test
-        v
- [check] --check command + optional verify.py
-        |
-        v
- [audit] files written since start outside scratch
-        |
-        v
- result.json: status, check tail, denied commands, escapes, patch
-```
+
+The run also stops right after the first green test.
 
 The work copy is disposable. You review the patch and apply it yourself.
 With `LOCAL_AGENT_LOWIL=1` the agent runs at Low integrity level, so
