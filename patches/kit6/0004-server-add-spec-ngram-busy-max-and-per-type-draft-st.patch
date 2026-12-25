@@ -1,0 +1,294 @@
+From c1aa612b1accc8069bceb9e7eccb4fe371c62968 Mon Sep 17 00:00:00 2001
+From: Hydr0neFN <99204906+Hydr0neFN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 06:21:35 +0100
+Subject: [PATCH 4/4] server: add --spec-ngram-busy-max and per-type draft
+ stats
+
+Let the n-gram drafters use their own busy-slot limit, so they can draft
+while --spec-busy-max pauses the model drafter. -1 (default) follows
+--spec-busy-max, 0 = no limit. Log drafted and accepted tokens per type.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/arg.cpp                  | 10 ++++++
+ common/common.h                 |  1 +
+ common/speculative.cpp          | 50 +++++++++++++++++++++++++-
+ common/speculative.h            | 11 ++++++
+ tools/server/server-context.cpp | 63 ++++++++++++++++++++++++++-------
+ 5 files changed, 122 insertions(+), 13 deletions(-)
+
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 9c6e24bbe..50cfeb063 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -4326,6 +4326,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.speculative.n_busy_max = value;
+         }
+     ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_BUSY_MAX"));
++    add_opt(common_arg(
++        {"--spec-ngram-busy-max"}, "N",
++        string_format("start new n-gram speculative drafts only while at most N slots are busy, -1 = follow --spec-busy-max, 0 = no limit (default: %d)", params.speculative.n_ngram_busy_max),
++        [](common_params & params, int value) {
++            if (value < -1) {
++                throw std::invalid_argument("invalid value");
++            }
++            params.speculative.n_ngram_busy_max = value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_NGRAM_BUSY_MAX"));
+     add_opt(common_arg(
+         {"--spec-draft-n-max"}, "N",
+         string_format("number of tokens to draft for speculative decoding (default: %d)", params.speculative.draft.n_max),
+diff --git a/common/common.h b/common/common.h
+index 21487332c..7ef4fe833 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -417,6 +417,7 @@ struct common_params_speculative {
+     common_params_speculative_ngram_cache ngram_cache;
+ 
+     int32_t n_busy_max = 0; // start new drafts only while at most this many slots are busy (0 = no limit)
++    int32_t n_ngram_busy_max = -1; // n-gram draft limit: -1 = follow n_busy_max, 0 = no limit
+ 
+     bool has_dft() const {
+         return !draft.mparams.empty();
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 64c1c61bc..96d58a99d 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2287,6 +2287,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+ 
+             // a skipped sequence does not draft in this step, so accept() does not read its rows
+             if (skipped(seq_id)) {
++                verify_h_rows[seq_id] = 0;
+                 continue;
+             }
+ 
+@@ -3661,6 +3662,19 @@ bool common_speculative_process(common_speculative * spec, const common_batch &
+     return result;
+ }
+ 
++bool common_speculative_type_is_ngram(enum common_speculative_type type) {
++    switch (type) {
++        case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE:
++        case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:
++        case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V:
++        case COMMON_SPECULATIVE_TYPE_NGRAM_MOD:
++        case COMMON_SPECULATIVE_TYPE_NGRAM_CACHE:
++            return true;
++        default:
++            return false;
++    }
++}
++
+ void common_speculative_draft(common_speculative * spec) {
+     if (spec == nullptr) {
+         return;
+@@ -3685,12 +3699,37 @@ void common_speculative_draft(common_speculative * spec) {
+     }
+ 
+     for (auto & impl : spec->impls) {
+-        {
++        const bool is_ngram = common_speculative_type_is_ngram(impl->type);
++        std::vector<uint8_t> masked(dparams.size(), 0);
++        int n_allowed = 0;
++
++        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) dparams.size(); ++seq_id) {
++            auto & dp = dparams[seq_id];
++            if (!dp.drafting) {
++                continue;
++            }
++            const bool allowed = is_ngram ? dp.allow_ngram : dp.allow_model;
++            if (!allowed) {
++                // mask disallowed sequences so impl->draft() skips them without touching their state
++                dp.drafting = false;
++                masked[seq_id] = 1;
++            } else {
++                n_allowed++;
++            }
++        }
++
++        if (n_allowed > 0) {
+             common_time_meas tm(impl->t_draft_us, !impl->gen_perf);
+             impl->draft(dparams);
+             impl->n_call_draft++;
+         }
+ 
++        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) dparams.size(); ++seq_id) {
++            if (masked[seq_id]) {
++                dparams[seq_id].drafting = true;
++            }
++        }
++
+         int n_drafting = 0;
+ 
+         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) dparams.size(); ++seq_id) {
+@@ -3751,6 +3790,15 @@ void common_speculative_draft(common_speculative * spec) {
+     }
+ }
+ 
++enum common_speculative_type common_speculative_last_type(const common_speculative * spec, llama_seq_id seq_id) {
++    if (spec == nullptr || seq_id < 0 || seq_id >= (llama_seq_id) spec->impl_last.size()) {
++        return COMMON_SPECULATIVE_TYPE_NONE;
++    }
++
++    const auto * impl = spec->impl_last[seq_id];
++    return impl ? impl->type : COMMON_SPECULATIVE_TYPE_NONE;
++}
++
+ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, uint16_t n_accepted) {
+     common_speculative_impl * impl = spec->impl_last[seq_id];
+ 
+diff --git a/common/speculative.h b/common/speculative.h
+index 5c1fafc19..483d812c4 100644
+--- a/common/speculative.h
++++ b/common/speculative.h
+@@ -83,6 +83,11 @@ struct common_speculative_draft_params {
+     // skip the drafter catch-up for this sequence in the next process() call
+     // set by the caller, draft() does not reset it
+     bool skip_catchup = false;
++
++    // allow model-based and n-gram implementations to draft for this sequence
++    // set by the caller, draft() does not reset them
++    bool allow_model = true;
++    bool allow_ngram = true;
+ };
+ 
+ common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);
+@@ -96,6 +101,12 @@ bool common_speculative_process(common_speculative * spec, const common_batch &
+ // generate drafts for the sequences specified with `common_speculative_get_draft_params`
+ void common_speculative_draft(common_speculative * spec);
+ 
++// true for the n-gram types, which draft without a model
++bool common_speculative_type_is_ngram(enum common_speculative_type type);
++
++// return the speculative type that generated the last draft for seq_id
++enum common_speculative_type common_speculative_last_type(const common_speculative * spec, llama_seq_id seq_id);
++
+ // informs the speculative context that n_accepted tokens were accepted by the target model
+ void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t n_accepted);
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 340ff0d75..831d51caa 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -323,6 +323,14 @@ struct server_slot {
+     bool spec_is_replay = false;
+     std::mt19937 spec_synth_rng;
+ 
++    struct spec_impl_stats {
++        uint64_t n_draft_tokens      = 0;
++        uint64_t n_draft_accepted    = 0;
++        uint64_t n_draft_verif_steps = 0;
++    };
++    enum common_speculative_type spec_draft_type = COMMON_SPECULATIVE_TYPE_NONE;
++    std::array<spec_impl_stats, COMMON_SPECULATIVE_TYPE_COUNT> spec_stats_by_type = {};
++
+     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
+     //       see https://github.com/ggml-org/llama.cpp/pull/18283#issuecomment-3710175837
+     std::unique_ptr<const server_task> task;
+@@ -503,6 +511,8 @@ struct server_slot {
+         // note: callback_on_reset() must have run before this, see release()
+         stats = {};
+         n_accepted_per_pos.clear();
++        spec_draft_type = COMMON_SPECULATIVE_TYPE_NONE;
++        spec_stats_by_type.fill({});
+ 
+         n_predict_max = -1;
+ 
+@@ -869,6 +879,18 @@ struct server_slot {
+             SLT_INF(*this,
+                     "draft acceptance = %0.5f (%5d accepted / %5d generated), mean len = %5.2f\n",
+                     draft_ratio, n_draft_accepted, n_draft_total, mean_acc_len);
++            for (int i = 0; i < COMMON_SPECULATIVE_TYPE_COUNT; ++i) {
++                const auto & st = spec_stats_by_type[i];
++                if (st.n_draft_tokens == 0) {
++                    continue;
++                }
++                const double st_ratio = (double) st.n_draft_accepted / (double) st.n_draft_tokens;
++                const double st_mean  = st.n_draft_verif_steps > 0 ? 1.0 + (double) st.n_draft_accepted / (double) st.n_draft_verif_steps : 1.0;
++                SLT_INF(*this,
++                        "draft %-14s = %0.5f (%5d accepted / %5d generated), mean len = %5.2f\n",
++                        common_speculative_type_to_str((common_speculative_type) i).c_str(),
++                        st_ratio, (int32_t) st.n_draft_accepted, (int32_t) st.n_draft_tokens, st_mean);
++            }
+             SLT_TRC(*this,
+                     "     acc per pos = (%s)\n", acceptance_rates_per_pos.c_str());
+         }
+@@ -4164,7 +4186,10 @@ private:
+             }
+         });
+         const int32_t n_busy_max = params_base.speculative.n_busy_max;
+-        const bool spec_allowed = n_busy_max <= 0 || n_busy <= n_busy_max;
++        const int32_t n_ngram_busy_max = params_base.speculative.n_ngram_busy_max;
++        const bool model_allowed = n_busy_max <= 0 || n_busy <= n_busy_max;
++        const bool ngram_allowed = n_ngram_busy_max < 0 ? model_allowed : (n_ngram_busy_max == 0 || n_busy <= n_ngram_busy_max);
++        const bool spec_allowed  = model_allowed || ngram_allowed;
+ 
+         // determine which slots are generating and drafting
+         iterate(slots, [&](server_slot & slot) {
+@@ -4194,8 +4219,11 @@ private:
+                 // a draft that is already in flight finishes normally
+                 const int n_draft_max = (spec_allowed || !slot.spec_draft.empty()) ? slot.get_n_draft_max() : 0;
+ 
+-                // a slot that does not draft while busy also skips the drafter catch-up
+-                if (!spec_allowed && n_draft_max <= 0 && slot.spec_draft.empty()) {
++                // a slot that does not draft with a model drafter while busy also skips the drafter catch-up
++                // the replay of an n-gram draft does not need it either
++                const bool skip_catchup = !model_allowed &&
++                    (slot.spec_draft.empty() || (ngram_allowed && common_speculative_type_is_ngram(slot.spec_draft_type)));
++                if (skip_catchup) {
+                     common_speculative_get_draft_params(spec.get(), slot.id).skip_catchup = true;
+                 }
+ 
+@@ -4227,15 +4255,18 @@ private:
+                         const bool spec_reject = slot.use_spec_rejection();
+ 
+                         common_speculative_get_draft_params(spec.get(), slot.id) = {
+-                            /* .drafting = */ true,
+-                            /* .n_max    = */ n_draft_max,
+-                            /* .pos0     = */ slot.prompt.tokens.pos_next(),
+-                            /* .id_last  = */ slot.sampled,
+-                            /* .prompt   = */ &slot.spec_prompt,
+-                            /* .result   = */ &slot.spec_draft,
+-                            /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
+-                            /* .temp     = */ slot.task->params.sampling.temp,
+-                            /* .seed     = */ slot.task->params.sampling.seed,
++                            /* .drafting     = */ true,
++                            /* .n_max        = */ n_draft_max,
++                            /* .pos0         = */ slot.prompt.tokens.pos_next(),
++                            /* .id_last      = */ slot.sampled,
++                            /* .prompt       = */ &slot.spec_prompt,
++                            /* .result       = */ &slot.spec_draft,
++                            /* .result_q     = */ spec_reject ? &slot.spec_draft_q : nullptr,
++                            /* .temp         = */ slot.task->params.sampling.temp,
++                            /* .seed         = */ slot.task->params.sampling.seed,
++                            /* .skip_catchup = */ skip_catchup,
++                            /* .allow_model  = */ model_allowed,
++                            /* .allow_ngram  = */ ngram_allowed,
+                         };
+ 
+                         drafting.push_back(&slot);
+@@ -4257,6 +4288,10 @@ private:
+             auto & ckpt  = slot.spec_ckpt;
+ 
+             slot.stats.n_draft_tokens += draft.size();
++            if (!draft.empty()) {
++                slot.spec_draft_type = common_speculative_last_type(spec.get(), slot.id);
++                slot.spec_stats_by_type[slot.spec_draft_type].n_draft_tokens += draft.size();
++            }
+ 
+             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+             const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+@@ -5454,6 +5489,10 @@ private:
+             slot.stats.n_draft_accepted += n_accepted;
+             slot.stats.n_draft_verif_steps += 1;
+ 
++            auto & type_stats = slot.spec_stats_by_type[slot.spec_draft_type];
++            type_stats.n_draft_accepted    += n_accepted;
++            type_stats.n_draft_verif_steps += 1;
++
+             auto & n_accepted_per_pos = slot.n_accepted_per_pos;
+             if (n_accepted_per_pos.empty()) {
+                 n_accepted_per_pos.resize(common_speculative_n_max(spec.get()), 0);
+-- 
+2.54.0.windows.1
+

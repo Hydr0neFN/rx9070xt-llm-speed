@@ -1,8 +1,67 @@
 **English** · [繁體中文](sweep.zh-TW.md)
 
-# Draft setting sweep and llama-bench
+# Sweeps, older ladders, and llama-bench
 
 Back to the [README](../README.md).
+
+## 2026-12-22 to 2026-12-25 tests and rejected ideas
+
+### n-gram draft window tests (2026-12-24)
+
+Paired test against the same build without n-gram drafting, new prompts per round, production sampling temperature 0.3, 6 rounds (1 request / 2 requests).
+
+| Window (match / min / max) | Long edit | Short edit | Code | Prose | Tool calls | Agent replay | Decision |
+|---|---|---|---|---|---|---|---|
+| **48 / 16 / 64** | **+84.3 % / +77.4 %** | **+25.2 % / +29.8 %** | -1.0 % / -0.7 % | +0.2 % / +0.2 % | -0.4 % / +0.1 % | -0.1 % / -0.4 % | **Chosen** |
+| 24 / 4 / 32 | +54.3 % / +41.2 % | — | — | — | — | -5.1 % / -6.1 % | Rejected |
+| 32 / 16 / 32 | — | — | — | — | — | -0.7 % / -2.3 % | Rejected |
+
+Quality check of n-gram drafting: by design it does not change what the model may output because the big model checks each token. On 40 private hard tasks, 16 passed with the new setting and 12 with the old one (p = 0.22), so there is no proof of a difference.
+
+### Build + draft model paired test (2026-12-22)
+
+8 paired rounds against the setting before it (median gain). `GGML_VK_DISABLE_CODEGEN=1` is part of the new setting.
+
+| Setting | 1 req (code / prose / agent text) | 2 req (code / prose / agent text) | 4 req |
+|---|---|---|---|
+| K18 + new build (`patches/kit6`) | +16.6 % / +19.5 % / +13.2 % | +4.1 % / +4.5 % / +12.6 % | ~ -1 % |
+| Older public drafter + new build | +3.8 % / +5.9 % / +10.5 % | — | — |
+
+### Media load, prefill, and VRAM
+
+- With Chrome playing a local AV1 clip and ffmpeg 1080p60 AMF encode as stand-ins for video + screen share: the 2026-12-24 live setting gave about 154 tok/s weighted at 1-2 requests, with no dropped video frames and 0.05 % lost (without media load: about 157 tok/s).
+- Prefill of a 16k prompt: about 3000-3200 tok/s with 163840 context.
+- VRAM peak: 14.6 GB dedicated.
+
+### Other ideas that did not work
+
+| Idea | Measurement | Decision |
+|---|---|---|
+| `-b 1024` | Long edit +0.5 %, tool calls at 2 requests -5.4 %, 41 MB VRAM saved | Rejected |
+| Full block DFlash2 draft (upstream PR 35503) | Edits -28.4 %, code -2.5 %, prose -2.7 %. Our drafter uses causal attention, so the extra rows return the same drafts and only cost time (1 round, stopped early). | Rejected |
+| `GGML_VK_ENABLE_MEMORY_PRIORITY=1` | +0.15 % without load, -0.3 % with video + screen share | Rejected |
+| Smaller media profile (64k context, 2 slots) | At most +0.55 %, and -13 % at 4 requests | Rejected |
+| Draft GGUF without feature layer names (row X, [results/2026-12-25](../results/2026-12-25)) | Still loads on the new llama.cpp base, but code acceptance drops from 0.795 to 0.656 and speed from 221 to 186 tok/s | Warn readers |
+
+## 2026-12-17 step table (moved from README)
+
+Generated tok/s of all requests together, median of 4 runs. Raw data: [results/2026-12-17](../results/2026-12-17).
+
+| Step | 1 req. code | 1 req. prose A | 1 req. prose B | 2 req. mixed | 4 req. code | 4 req. mixed |
+|---|---|---|---|---|---|---|
+| S: official b13023, KV f16 | 129.9 | 130.7 | 129.5 | 91.6 [1] | 288.0 | 282.9 |
+| K: + KV q5_0, embed table on CPU, unified KV | 128.6 | 129.8 | 128.8 | 203.3 | 286.7 | 280.5 |
+| D: K + DFlash2 draft model | 172.8 | 126.8 | 106.1 | 166.9 | 206.2 | 167.3 |
+| N: our build, no draft model | 128.8 | 129.7 | 129.2 | 203.4 | 285.8 | 279.8 |
+| B: our build (patches 0003-0005) + `--spec-busy-max 2` | 203.3 | 156.8 | 121.3 | 202.4 | 266.6 | 263.9 |
+| Q: our build (patches 0003-0006), draft length 4, busy-max 4 | 199.1 | 137.4 | 102.4 | 170.1 | 270.9 | 183.2 |
+| **P, live setting**: our build (patches 0003-0006) + `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
+
+[1] Stock with KV f16 gave 90.6 to 92.7 tok/s in all 4 runs at 2 requests. With unified KV (row K) it gives 203. Not investigated.
+
+- KV q5_0 and the embedding table on the CPU save VRAM and keep the speed. On 16 GB, the draft model and a 98304-token context pool shared by 4 slots then fit.
+- Row N matches row K, so the speedup came from the patches and not from the compiler.
+- Row Q (longer draft, drafting at all 4 requests) was slower than row P on all 8 loads, by 2 % to 34 %. Acceptance per drafted token dropped (code 0.84 to 0.78, prose 0.29 to 0.23). On our coding-agent jobs it was 4 % slower at 1 job, 7 % slower at 2 and 2 % faster at 4.
 
 ## Draft setting sweep (2026-12-17)
 

@@ -3,73 +3,81 @@
 # rx9070xt-llm-speed
 
 How fast can one RX 9070 XT (16 GB) run a 35B model on Windows, with llama.cpp and Vulkan?
-With the official release, 130 tokens per second for one request. With a draft model and a few server patches, 205 (+58 %).
-At four parallel requests my build is still slightly behind, 277 against 288 on code (-4 %).
-Getting that close took work, because the draft model alone makes four requests 28 % to 41 % slower than stock.
+With the official release (b13023), 125.8 tok/s for one code request and 115.6 / 190.3 tok/s when editing a 50-line Python file (1 / 2 requests).
+With my new build ([patches/kit6](patches/README.md)), a public DFlash2 draft model and n-gram drafting (row M): 221.4 tok/s on code (+76 %), and 332.9 / 486.5 tok/s on edits (+188 % / +156 %).
+My live setting (row L) swaps in K18, my own fine-tuned draft model (not public). On these prompts M and L are equal within the noise, so you can reproduce the result with M.
 
-![Speed ladder: stock llama.cpp gives 130 tok/s for one request, the live setting 205](docs/img/speed-ladder.png)
+![Code edit speed on 2026-12-25: stock gives 116 and 190 tok/s, M gives 333 and 486, L gives 336 and 489](docs/img/long-edit.png)
 
-*Grey is the official release (dark grey: same binary, other settings), orange is our build. Qwen4-35B-A3B IQ2_XXS, 512 generated tokens, temperature 0, run on 2026-12-17.*
+![Speed ladder on 2026-12-25: S, P and M bars with L marked across six loads](docs/img/speed-ladder.png)
 
-## The draft model helps one request and hurts four
+*Grey is official b13023, light orange is my 2026-12-17 live build (row P), orange is the new public-drafter setting (row M), and the black tick marks row L (private K18). Qwen4-35B-A3B IQ2_XXS, temperature 0, 512 tokens (edits up to 1600), run on 2026-12-25.*
 
-A draft model is a small model that guesses the next few tokens. The big model then checks all of them in one pass, so a good guess gives several tokens for the price of one.
-A bad guess, or a GPU that is already busy with other requests, turns the same work into pure cost.
+## Copy the server command (row M, PowerShell)
 
-So I added two server patches that decide when to draft:
+```powershell
+$env:GGML_VK_SUBALLOCATION_BLOCK_SIZE = "268435456"
+$env:GGML_VK_DISABLE_CODEGEN = "1"
+.\llama-server.exe -m QWEN4.gguf -ngl 99 -np 4 -c 163840 -fa on -ctk q5_0 -ctv q5_0 -kvu --jinja --reasoning auto --lazy-mode on --load-mode none -ot per_layer_token_embd=CPU --spec-type draft-dflash2,ngram-mod -md DFLASH2-tap.gguf --spec-draft-n-max 3 --spec-busy-max 2 --spec-ngram-busy-max 2 --spec-ngram-mod-n-match 48 --spec-ngram-mod-n-min 16 --spec-ngram-mod-n-max 64
+```
+
+Use the **public `-tap` variant** of the drafter (`dzannotti Qwen4-35B-A3B-DFlash2 Q8_0`), which names its feature layers.
+On the new llama.cpp base, a DFlash2 GGUF without feature layer names still loads, but code acceptance drops from 0.795 to 0.656 and speed from 221 to 186 tok/s (row X in [results/2026-12-25](results/2026-12-25)).
+
+## Results on 2026-12-25
+
+Aggregate generated tok/s, medians (`S` and `M`: n = 4; `P` and `L`: n = 8 across two runs). `edit1` / `edit2` return a 50-line Python file with one function renamed, at 1 and 2 parallel requests.
+
+| Row | Build | 1 code | 1 prose A | 1 prose B | 2 mixed | 4 code | 4 mixed | edit1 | edit2 |
+|---|---|---|---|---|---|---|---|---|---|
+| S | Official b13023, plain flags | 125.8 | 126.0 | 126.5 | 90.8 | 279.6 | 272.6 | 115.6 | 190.3 |
+| P | 2026-12-17 live (patches 0003-0006) | 199.4 | 150.1 | 118.2 | 187.8 | 249.1 | 241.6 | 196.1 | 251.4 |
+| **M** | **kit6 + public DFlash2 (`-tap`) + n-gram** | **221.4** | **146.6** | **97.5** | **186.1** | **251.9** | **239.7** | **332.9** | **486.5** |
+| L | M + private K18 (live setting) | 209.7 | 146.2 | 97.0 | 184.9 | 251.3 | 241.3 | 336.0 | 489.4 |
+
+What to keep in mind:
+
+- **The gain over P is on edits only.** On new code and prose, L is equal to P or slower (prose B: 97.0 against 118.2).
+- **At 4 requests all our builds are ~10 % slower than stock** (251 against 280 on code).
+- **Runs are noisy.** `edit1` for L ranges from min 263.8 to max 405.2 tok/s.
+- **Settings:** temperature 0, 512 tokens per request, edits up to 1600 tokens. Context is 163840 (P and S: 98304).
+
+Prefill of a 16k prompt is about 3000-3200 tok/s with 163840 context; VRAM peaks at 14.6 GB dedicated.
+With Chrome playing a local AV1 clip and ffmpeg 1080p60 AMF encode running (as a stand-in for video + screen share), the 12-24 live setting gave about 154 tok/s weighted at 1-2 requests with no dropped video frames and 0.05 % lost, against 157 without media load.
+
+## How drafting works
+
+A draft model guesses the next few tokens and the big model verifies them in one pass. When the GPU is already busy with 3 or 4 requests, guessing wastes time, so our patches gate drafting by busy slot count:
 
 ```mermaid
 flowchart TD
   R["A request wants its next tokens"] --> B{"More than 2 requests busy?"}
   B -->|no| D["Draft 3 tokens, check them in one pass"]
-  B -->|"yes (patch 0005)"| N["Do not start a draft"]
-  N --> F["Skip the drafter's feature capture too (patch 0006)"]
+  B -->|"yes (patch 0005 / kit6 0001)"| N["Do not start a draft"]
+  N --> F["Skip the drafter's feature capture too"]
 ```
 
-- **Patch 0005 (`--spec-busy-max 2`)** stops drafting when more than 2 requests are busy. This wins back most of the loss at 4 requests: 206 to 267 tok/s on code, 167 to 264 on a code and prose mix.
-- **Patch 0006 (per-request draft switch)** also lets a request that does not draft skip the drafter's feature capture. That adds another 11 to 14 tok/s at 4 requests.
-- **Patch 0004** ([upstream PR 33695](patches/README.md)) supplies the features the DFlash2 draft model needs. With our build, draft acceptance on code is 0.84, against 0.63 on stock.
+In `patches/kit6` (on upstream `30b3543c9`), `0001` adds `--spec-busy-max`, `0002` and `0003` tune RDNA3/4 Vulkan mat-vec shaders, and `0004` adds `--spec-ngram-busy-max` and per-type draft stats so `ngram-mod` can reuse existing text during edits.
+For the **n-gram draft** (paired test on 12-24, temp 0.3, 6 rounds), window match 48 / min 16 / max 64 gave **+84.3 % / +77.4 %** on long edits and **+25.2 % / +29.8 %** on short edits (1 / 2 requests), with near-zero change on code (-1.0 % / -0.7 %), prose (+0.2 % / +0.2 %), tool calls (-0.4 % / +0.1 %), and agent replay (-0.1 % / -0.4 %).
+For the **build + drafter** (12-22, 8 paired rounds, median gain), K18 + new build gave +16.6 % code, +19.5 % prose, +13.2 % agent text at 1 request (+4.1 / +4.5 / +12.6 % at 2; about -1 % at 4), against +3.8 / +5.9 / +10.5 % at 1 request with the older public drafter.
 
-The draft model still has a price at 4 requests: the final setting is up to 3 % slower than our build without any draft model (row N), just from having it loaded.
-Prose drafts badly (acceptance 0.29 on one prompt), and there drafting is 7 % slower than not drafting.
-One code request is the good case: the draft model adds 33 % even on stock.
+## What did not work
 
-## Every step, in numbers
+| Idea | Result | Decision |
+|---|---|---|
+| n-gram windows 24/4/32 and 32/16/32 | 24/4/32: agent replay -5.1 % / -6.1 %; 32/16/32: -0.7 % / -2.3 % | Rejected |
+| `-b 1024` | Long edit +0.5 %, tool calls at 2 req -5.4 %, saved 41 MB VRAM | Rejected |
+| Full DFlash2 block draft (upstream PR 35503) | Edits -28.4 %, code -2.5 %, prose -2.7 % (causal drafter, extra rows only cost time) | Stopped after 1 round |
+| `GGML_VK_ENABLE_MEMORY_PRIORITY=1` | +0.15 % idle, -0.3 % under media load | Rejected |
+| Smaller media profile (64k ctx, 2 slots) | At most +0.55 %, and -13 % at 4 requests | Rejected |
+| DFlash2 GGUF without feature layer names | Still loads; code acceptance 0.795 -> 0.656, 221 -> 186 tok/s | Use the `-tap` file |
 
-Generated tok/s of all requests together, median of 4 runs. The live setting is what I ran on the day of the measurement.
-
-| Step | 1 req. code | 1 req. prose A | 1 req. prose B | 2 req. mixed | 4 req. code | 4 req. mixed |
-|---|---|---|---|---|---|---|
-| S: official b13023, KV f16 | 129.9 | 130.7 | 129.5 | 91.6 [1] | 288.0 | 282.9 |
-| K: + KV q5_0, embed table on CPU, unified KV | 128.6 | 129.8 | 128.8 | 203.3 | 286.7 | 280.5 |
-| D: K + DFlash2 draft model | 172.8 | 126.8 | 106.1 | 166.9 | 206.2 | 167.3 |
-| N: our build, no draft model | 128.8 | 129.7 | 129.2 | 203.4 | 285.8 | 279.8 |
-| B: our build (patches 0003-0005) + `--spec-busy-max 2` | 203.3 | 156.8 | 121.3 | 202.4 | 266.6 | 263.9 |
-| Q: our build (patches 0003-0006), draft length 4, busy-max 4 | 199.1 | 137.4 | 102.4 | 170.1 | 270.9 | 183.2 |
-| **P, live setting**: our build (patches 0003-0006) + `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
-
-[1] Stock with KV f16 gave 90.6 to 92.7 tok/s in all 4 runs at 2 requests. With unified KV (row K) it gives 203. Not investigated.
-
-- **KV q5_0 and the embedding table on the CPU** save VRAM and keep the speed. On 16 GB, the draft model and a 98304-token context pool shared by 4 slots then fit.
-- **Row N matches row K**, so the speedup comes from the patches and not from the compiler.
-- **Row Q looked like a good idea** (longer draft, drafting at all 4 requests) and is slower than row P on all 8 loads, by 2 % to 34 %. Acceptance per drafted token drops (code 0.84 to 0.78, prose 0.29 to 0.23). On our coding-agent jobs it was 4 % slower at 1 job, 7 % slower at 2 and 2 % faster at 4.
-- **A sweep of 8 more draft settings** found none that beats row P on every load: [docs/sweep.md](docs/sweep.md), together with the `llama-bench` numbers.
-
-How it was measured:
-
-- GPU: RX 9070 XT 16 GB (RDNA4), Windows 11, Vulkan.
-- Official build: llama.cpp release b13023 (commit `7258196bf`), the Windows Vulkan download.
-- Our build: the same commit plus [patches](patches/README.md) 0003-0006, built with MSVC. Patches 0001 and 0002 are experiments and stay switched off.
-- Model: Qwen4-35B-A3B IQ2_XXS with the DFlash2 draft model for Qwen4 (`--spec-draft-n-max 3`, row Q: 4).
-- `llama-server -np 4`, context 98304. 8 loads, 2 passes in opposite order, 2 repeats each, so n = 4 per value.
-- Raw JSONL, server arguments and `llama-bench` output: [results/2026-12-17](results/2026-12-17).
+The full tables (2026-12-17 steps, draft setting sweep, `llama-bench`) are in [docs/sweep.md](docs/sweep.md).
 
 ## Why a 2-bit quant
 
 A 16 GB card has to hold the weights, the KV cache and the draft model at once. `UD-IQ2_XXS` (11.9 GB on the GPU) leaves room for all three, and the engram (Qwen4's n-gram embedding table) stays on CPU and RAM.
 Larger quants push experts out to the CPU, and throughput falls with them.
-
-![Over 36 agent tasks UD-IQ2_XXS does 283 tasks per hour and UD-Q4_K_XL 43, with a similar pass rate](docs/img/quality-speed-vs-quality.png)
 
 | quant | ncmoe (expert layers on CPU) | c1 pass (of 36) | c4 pass (of 36) | c1 median s/task | c1 tasks/h | gen tok/s c1 |
 |---|---|---|---|---|---|---|
@@ -81,13 +89,13 @@ Larger quants push experts out to the CPU, and throughput falls with them.
 These are 36 private agent tasks, 2 passes (both shown), with 1 request (c1) or 4 (c4). Data: [task_run.csv](results/quality/task_run.csv), [llama_bench_by_quant.csv](results/quality/llama_bench_by_quant.csv).
 `UD-IQ2_XXS` finishes 6.6 times as many c1 tasks per hour as `UD-Q4_K_XL` (283 against 43) and passes about as many (59 of 72 against 56).
 
-What it costs: in Unsloth's table against the original BF16 model, `UD-IQ2_XXS` has mean KL divergence 0.1935 (how far its token probabilities drift; 0 is identical) and picks the same top token 84.0 % of the time. Its accuracy is 1.8 points lower.
-Charts, the static-quant comparison and our own check are in [docs/quality.md](docs/quality.md).
+What it costs: in Unsloth's table against the original BF16 model, `UD-IQ2_XXS` has mean KL divergence 0.1935 and picks the same top token 84.0 % of the time. Its accuracy is 1.8 points lower.
+Charts, static-quant comparison and our own check are in [docs/quality.md](docs/quality.md).
 
-## Do the patches change the answers?
+## Do the patches and n-gram change the answers?
 
-With the same KV type and draft mode, our build writes exactly the same 512-token greedy output as the official one on 4 of 4 prompts (`K = N`, `D = B = P = Q`), on both measurement days.
-Details and the KLD check: [docs/quality.md](docs/quality.md#patch-fidelity).
+By design, n-gram drafting cannot change what the model may output because the big model verifies every token. On 40 private hard tasks, the new setting passed 16 and the old one 12 (p = 0.22), so there is no proof of a difference.
+On the 2026-12-17 build with matching KV type and draft mode, our build produced the exact same 512-token greedy output as official b13023 on 4 of 4 prompts (`K = N`, `D = B = P = Q`). Details: [docs/quality.md](docs/quality.md#patch-fidelity).
 
 ## Against Linux
 
@@ -100,22 +108,22 @@ Numbers and sources are in [docs/sweep.md](docs/sweep.md#linux-and-windows).
 
 ## Run it yourself
 
-1. Build our server: [patches/README.md](patches/README.md).
-2. Run the ladder (about 35 minutes; `--cells` picks the rows, default `SKDNBPQ`):
+1. Build `patches/kit6` (or the older 0003-0006 build for row P): [patches/README.md](patches/README.md).
+2. Run the ladder (about 20 minutes for `SPM`):
    ```
-   python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model QWEN4.gguf --draft DFLASH2.gguf --out results/NEW --no-guard
+   python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --kit DIR --model QWEN4.gguf --draft DFLASH2.gguf --kit-draft DFLASH2-tap.gguf --cells SPM --skip-bench --out results/NEW --no-guard
    ```
-3. Draw the charts: `python plots/plot_bench.py results/NEW`, and `python plots/plot_quality.py` for the quality ones.
+3. Draw the charts: `python plots/plot_bench.py results/NEW` (pass `results/2026-12-17 --out DIR` to plot the older run separately).
 
-The prompts are in [bench/prompts.json](bench/prompts.json).
+The prompts are in [bench/prompts.json](bench/prompts.json), and the edit snippet is in [bench/edit_source.txt](bench/edit_source.txt).
 
 ## Limits
 
-- One PC, one card. All rows use the same GPU tuning: voltage offset -60 mV, power limit -30 %, VRAM 2800 MHz with fast timing.
-- The official release is built with Clang, ours with MSVC 19.44.
-- Draft speed depends on the text. Code drafts well, prose drafts badly.
-- Temperature 0, 512 tokens per request. Longer outputs or sampling can change the numbers.
-- An earlier run ([results/2026-12-13](results/2026-12-13), rows S to P) is within 9 % of this one. A run on the morning of 2026-12-17 was about 30 % slower on every row and is left out: the Windows desktop compositor (dwm) was holding 2.4 GB of VRAM and part of the server's memory had moved to shared system memory.
+- One PC, one card. GPU tuning is the same for all rows: voltage offset -60 mV, power limit -30 %, VRAM 2800 MHz with fast timing.
+- Official b13023 is built with Clang; our builds use MSVC 19.44.
+- Draft speed depends heavily on the text: edits and code draft well, prose drafts badly.
+- Temperature 0, 512 tokens per request (edits up to 1600). Sampling and longer outputs can shift the numbers; n-gram paired tests used temperature 0.3.
+- Earlier runs live in [results/2026-12-13](results/2026-12-13) and [results/2026-12-17](results/2026-12-17). A morning run on 2026-12-17 was left out because Windows dwm held 2.4 GB of VRAM.
 
 ## Also in this repository
 

@@ -1,0 +1,21 @@
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest matplotlib
+      - run: python -m pytest -q tests
+      - name: charts build from the committed results
+        run: |
+          python plots/plot_bench.py results/2026-12-25 --out out-new
+          python plots/plot_bench.py results/2026-12-17 --out out-old

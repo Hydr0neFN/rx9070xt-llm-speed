@@ -11,12 +11,17 @@ Cells (same model, same prompts from bench/prompts.json, 512 tokens, temp 0, no 
  Q P with --spec-draft-n-max 4 --spec-busy-max 4. Pick cells with --cells (for example --cells PQ).
  Draft sweep cells (n = --spec-draft-n-max, b = --spec-busy-max, p = --spec-draft-p-min): R n3 b4, A n2 b4, E n4 b2,
  F n3 b3, G n3 b4 p0.5, H n3 b2 p0.5, I n5 b2, J n2 b2 (results/2026-12-17-sweep).
+ M kit build (--kit) + draft n-max 3 busy 2 + n-gram draft (match 48, min 16, max 64), 163840 context | L M with --draft2.
+Loads edit1 / edit2: return bench/edit_source.txt with one function renamed, up to 1600 tokens, 1 and 2 requests.
 Passes: the chosen cells (default SKDNBPQ), then reversed; 2 reps of 8 loads per pass. Then llama-bench on stock and our build, KV f16 and q5_0.
 Writes raw.jsonl (renamed ladder.jsonl in results/), bench.jsonl, meta.json, summary.txt, DONE."""
 import argparse
 import sys, os, json, time, subprocess, socket, statistics, threading, hashlib, urllib.request, ast, traceback
 AP = argparse.ArgumentParser()
 for a in ('--stock', '--ours', '--specbusy', '--model', '--draft', '--out'): AP.add_argument(a, required=True)
+AP.add_argument('--kit', default='', help='folder of the kit build, for cells M and L')
+AP.add_argument('--kit-draft', default='', help='draft model for cell M (default: --draft); newer llama.cpp needs a GGUF that names its feature layers')
+AP.add_argument('--draft2', default='', help='second draft model, for cell L')
 AP.add_argument('--no-guard', action='store_true')
 AP.add_argument('--cells', default='SKDNBPQ', help='cells to run, in pass order (default: all)')
 AP.add_argument('--skip-bench', action='store_true', help='do not run llama-bench at the end')
@@ -48,7 +53,16 @@ def _sp(n, b, pmin=None):
     x = SPEC[:-1] + [str(n), '--spec-busy-max', str(b)]
     return (OURS + 'llama-server.exe', BASE + KV + LIVEX + x + (['--spec-draft-p-min', str(pmin)] if pmin else []), ENVV)
 CELLS.update({'A': _sp(2, 4), 'E': _sp(4, 2), 'F': _sp(3, 3), 'G': _sp(3, 4, 0.5), 'H': _sp(3, 2, 0.5), 'I': _sp(5, 2), 'J': _sp(2, 2)})
-ORD = [c for c in A.cells.upper() if c in CELLS]
+def _kit(md):
+    b = list(BASE); b[b.index('-c') + 1] = '163840'
+    x = ['--spec-type', 'draft-dflash2,ngram-mod', '-md', md, '--spec-draft-n-max', '3', '--spec-busy-max', '2', '--spec-ngram-busy-max', '2',
+         '--spec-ngram-mod-n-match', '48', '--spec-ngram-mod-n-min', '16', '--spec-ngram-mod-n-max', '64']
+    return (A.kit.rstrip('/\\') + '/llama-server.exe', b + KV + LIVEX + x, dict(ENVV, GGML_VK_DISABLE_CODEGEN='1'))
+if A.kit: CELLS['M'] = _kit(A.kit_draft or DRAFT)
+if A.kit and A.draft2: CELLS['L'] = _kit(A.draft2)
+BAD = [c for c in A.cells.upper() if c not in CELLS]
+if BAD: AP.error('unknown cells or missing folder: %s (M needs --kit, L needs --kit and --draft2)' % ' '.join(BAD))
+ORD = list(A.cells.upper())
 PASSES = [ORD, ORD[::-1]]
 REPS = 2
 G = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts.json'), encoding='utf8'))
@@ -57,6 +71,11 @@ LOADS = [('c1', [CODE[0]]), ('c3', [CODE[2]]), ('p1', [PROSE[0]]), ('p2', [PROSE
          ('n2mix', [CODE[0], PROSE[0]]), ('n3mix', [CODE[0], CODE[1], PROSE[0]]),
          ('n4code', CODE[:4]), ('n4mix', [CODE[0], CODE[1], PROSE[0], PROSE[1]])]
 N = 512
+N_EDIT = 1600
+SRC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edit_source.txt'), encoding='utf8').read()
+EDIT = ['Rename the function `%s` to `%s` in this Python code, also where it is called. Return the complete code in one code block, with no other change.\n\n```python\n%s```' % (a, b, SRC)
+        for a, b in (('ask', 'send_request'), ('kill', 'stop_server'))]
+LOADS += [('edit1', EDIT[:1]), ('edit2', EDIT)]
 NOWIN = 0x08000000
 
 def log(*a):
@@ -100,7 +119,7 @@ def chk():
     if not A.no_guard and BUSY_PORT and listening(BUSY_PORT): raise Preempt('port %d busy' % BUSY_PORT)
 
 def ask(prompt, out, k):
-    body = {'messages': [{'role': 'user', 'content': prompt}], 'max_tokens': N, 'temperature': 0, 'stream': False,
+    body = {'messages': [{'role': 'user', 'content': prompt}], 'max_tokens': N_EDIT if prompt in EDIT else N, 'temperature': 0, 'stream': False,
             'chat_template_kwargs': {'enable_thinking': False}, 'cache_prompt': False}
     t0 = time.time()
     try:
@@ -210,7 +229,7 @@ def summary(raw):
 def main():
     raw = HERE + 'raw.jsonl'
     meta = {'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'cells': {c: {'exe': v[0], 'version': version(v[0]), 'args': v[1], 'env': v[2]} for c, v in CELLS.items()},
-            'loads': [n for n, _ in LOADS], 'max_tokens': N, 'reps': REPS, 'passes': PASSES}
+            'loads': [n for n, _ in LOADS], 'max_tokens': N, 'max_tokens_edit': N_EDIT, 'reps': REPS, 'passes': PASSES}
     json.dump(meta, open(HERE + 'meta.json', 'w'), indent=1)
     log('ladder start')
     for pi, order in enumerate(PASSES): do_pass(pi, order, raw)

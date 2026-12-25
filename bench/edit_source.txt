@@ -1,0 +1,50 @@
+def ask(prompt, out, k):
+    body = {'messages': [{'role': 'user', 'content': prompt}], 'max_tokens': N, 'temperature': 0, 'stream': False,
+            'chat_template_kwargs': {'enable_thinking': False}, 'cache_prompt': False}
+    t0 = time.time()
+    try:
+        r = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % PORT, json.dumps(body).encode(), {'Content-Type': 'application/json'})
+        j = json.load(urllib.request.urlopen(r, timeout=900)); w = time.time() - t0
+        tm = j.get('timings') or {}; m = j['choices'][0]['message']
+        n = tm.get('predicted_n') or j.get('usage', {}).get('completion_tokens') or 0
+        tps = tm.get('predicted_per_second') or (n / w)
+        txt = (m.get('reasoning_content') or '') + '\x00' + (m.get('content') or '')
+        out[k] = {'n': n, 'tps': round(tps, 1), 'wall': round(w, 2), 'sha': hashlib.md5(txt.encode()).hexdigest()[:8],
+                  'fin': j['choices'][0].get('finish_reason'), 'draft_n': tm.get('draft_n'), 'draft_acc': tm.get('draft_n_accepted'),
+                  'pp_n': tm.get('prompt_n'), 'pp_tps': tm.get('prompt_per_second')}
+    except Exception as e:
+        out[k] = {'n': 0, 'err': repr(e)[:200], 'wall': round(time.time() - t0, 2)}
+
+def run(prompts):
+    out = [None] * len(prompts); t0 = time.time()
+    th = [threading.Thread(target=ask, args=(p, out, k)) for k, p in enumerate(prompts)]
+    for t in th: t.start()
+    for t in th: t.join()
+    s = time.time() - t0; tok = sum(o.get('n', 0) for o in out)
+    return {'agg': round(tok / s, 1), 'tok': tok, 's': round(s, 2), 'lanes': out}
+
+def version(exe):
+    r = subprocess.run([exe, '--version'], capture_output=True, text=True, creationflags=NOWIN)
+    return ' | '.join(l.strip() for l in (r.stdout + r.stderr).splitlines() if 'version' in l or 'built with' in l)
+
+def start(cell):
+    exe, args, env = CELLS[cell]
+    e = dict(os.environ); e.update(env)
+    lf = open(HERE + 'srv-%s.log' % cell, 'w', encoding='utf8')
+    p = subprocess.Popen([exe] + args, stdout=lf, stderr=subprocess.STDOUT, env=e, creationflags=NOWIN)
+    t0 = time.time()
+    while time.time() - t0 < 240:
+        if p.poll() is not None: raise RuntimeError('server %s exited rc=%s' % (cell, p.returncode))
+        try:
+            if json.load(urllib.request.urlopen('http://127.0.0.1:%d/health' % PORT, timeout=2)).get('status') == 'ok':
+                return p, round(time.time() - t0, 1)
+        except Exception: pass
+        time.sleep(1)
+    p.kill(); raise RuntimeError('server %s no health in 240 s' % cell)
+
+def kill(p):
+    if p and p.poll() is None:
+        p.terminate()
+        try: p.wait(20)
+        except Exception: p.kill(); p.wait(10)
+    time.sleep(3)

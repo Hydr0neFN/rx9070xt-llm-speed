@@ -1,0 +1,56 @@
+median wall agg tok/s over passes x reps x runs (n), draft acceptance
+S
+   c1      agg  125.8  min  113.1  max  126.6  n 4  lane  131.1  acc -
+   c3      agg  126.3  min  111.4  max  126.5  n 4  lane  131.3  acc -
+   p1      agg  126.0  min  105.6  max  127.2  n 4  lane  131.1  acc -
+   p2      agg  126.5  min  105.2  max  126.9  n 4  lane  130.9  acc -
+   n2mix   agg   90.8  min   90.5  max   92.8  n 4  lane   46.6  acc -
+   n3mix   agg  122.5  min  113.0  max  126.2  n 4  lane   42.0  acc -
+   n4code  agg  279.6  min  248.7  max  290.9  n 4  lane   74.3  acc -
+   n4mix   agg  272.6  min  234.3  max  284.8  n 4  lane   72.8  acc -
+   edit1   agg  115.6  min   98.3  max  122.4  n 4  lane  130.2  acc -
+   edit2   agg  190.3  min  189.5  max  192.2  n 4  lane  103.7  acc -
+P
+   c1      agg  199.4  min  171.2  max  203.1  n 8  lane  220.2  acc 0.841
+   c3      agg  198.2  min  155.6  max  201.3  n 8  lane  210.6  acc 0.783
+   p1      agg  150.1  min  112.0  max  154.0  n 8  lane  156.9  acc 0.498
+   p2      agg  118.2  min   87.2  max  119.2  n 8  lane  122.0  acc 0.292
+   n2mix   agg  187.8  min  157.0  max  207.0  n 8  lane  108.0  acc 0.645
+   n3mix   agg  223.5  min  209.5  max  230.6  n 8  lane   79.0  acc -
+   n4code  agg  249.1  min  240.0  max  270.5  n 8  lane   66.8  acc -
+   n4mix   agg  241.6  min  236.6  max  274.9  n 8  lane   65.1  acc -
+   edit1   agg  196.1  min  173.9  max  218.2  n 8  lane  245.1  acc 0.992
+   edit2   agg  251.4  min  245.2  max  261.1  n 8  lane  141.3  acc 0.992
+M
+   c1      agg  221.4  min  169.7  max  247.7  n 4  lane  249.7  acc 0.795
+   c3      agg  196.6  min  164.2  max  199.2  n 4  lane  211.9  acc 0.747
+   p1      agg  146.6  min  118.9  max  152.1  n 4  lane  153.8  acc 0.515
+   p2      agg   97.5  min   89.5  max  114.3  n 4  lane  100.6  acc 0.29
+   n2mix   agg  186.1  min  164.6  max  197.0  n 4  lane  117.7  acc 0.586
+   n3mix   agg  214.4  min  204.6  max  225.9  n 4  lane   76.1  acc -
+   n4code  agg  251.9  min  242.4  max  261.9  n 4  lane   67.6  acc -
+   n4mix   agg  239.7  min  231.6  max  254.3  n 4  lane   63.8  acc -
+   edit1   agg  332.9  min  269.4  max  407.7  n 4  lane  499.2  acc 0.883
+   edit2   agg  486.5  min  405.0  max  555.7  n 4  lane  364.3  acc 0.869
+L
+   c1      agg  209.7  min  182.1  max  227.4  n 8  lane  233.8  acc 0.75
+   c3      agg  189.8  min  143.5  max  208.7  n 8  lane  203.4  acc 0.703
+   p1      agg  146.2  min  119.8  max  160.8  n 8  lane  153.2  acc 0.511
+   p2      agg   97.0  min   89.5  max  118.7  n 8  lane  100.1  acc 0.285
+   n2mix   agg  184.9  min  165.9  max  189.2  n 8  lane  112.9  acc 0.581
+   n3mix   agg  220.6  min  200.2  max  237.1  n 8  lane   78.1  acc -
+   n4code  agg  251.3  min  238.8  max  267.8  n 8  lane   67.2  acc -
+   n4mix   agg  241.3  min  232.8  max  248.6  n 8  lane   64.5  acc -
+   edit1   agg  336.0  min  263.8  max  405.2  n 8  lane  499.0  acc 0.883
+   edit2   agg  489.4  min  424.7  max  559.8  n 8  lane  370.8  acc 0.862
+X
+   c1      agg  185.7  min  145.8  max  207.1  n 4  lane  204.3  acc 0.656
+   c3      agg  162.2  min  125.2  max  177.9  n 4  lane  171.1  acc 0.543
+   p1      agg  106.8  min  101.0  max  124.6  n 4  lane  110.8  acc 0.359
+   p2      agg   87.0  min   79.3  max   97.5  n 4  lane   89.5  acc 0.22
+   n2mix   agg  153.6  min  147.3  max  180.8  n 4  lane  108.0  acc 0.479
+   n3mix   agg  218.2  min  206.0  max  223.7  n 4  lane   77.5  acc -
+   n4code  agg  241.6  min  241.5  max  248.6  n 4  lane   65.0  acc -
+   n4mix   agg  234.1  min  229.3  max  239.4  n 4  lane   62.8  acc -
+   edit1   agg  323.4  min  261.3  max  389.2  n 4  lane  481.2  acc 0.872
+   edit2   agg  470.4  min  400.2  max  539.3  n 4  lane  358.0  acc 0.857

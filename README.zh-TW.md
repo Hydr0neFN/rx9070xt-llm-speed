@@ -3,73 +3,81 @@
 # rx9070xt-llm-speed
 
 一張 RX 9070 XT（16 GB）在 Windows 上用 llama.cpp + Vulkan 跑 35B 模型，到底能跑多快？
-官方版處理單一請求是每秒 130 個 token，加上 draft model 和幾個 server patch 之後是 205（+58 %）。
-4 個請求同時跑時還是略輸一點：寫程式的負載，官方版 288，我的版本 277（-4 %）。
-能追到這麼近已經不容易，因為只加 draft model 的話，4 個請求會比官方版慢 28 % 到 41 %。
+官方版（b13023）一次只跑一個寫程式的請求時是 125.8 tok/s，修改一個 50 行 Python 檔案時是 115.6 / 190.3 tok/s（1 / 2 個請求）。
+換上新編譯版（[patches/kit6](patches/README.md)）、公開版 DFlash2 draft model 和 n-gram draft（M 列）後，程式碼來到 221.4 tok/s（+76 %），改碼則有 332.9 / 486.5 tok/s（+188 % / +156 %）。
+我實際在跑的 L 列則是換成自己微調的 K18 draft model（不公開）。但在這組測試題目上，M 和 L 的差距落在誤差範圍內，所以你用 M 就能重現一樣的速度。
 
-![速度階梯：單一請求時官方 llama.cpp 130 tok/s，上線設定 205](docs/img/speed-ladder.png)
+![2026-12-25 改碼速度：官方版 116 與 190 tok/s，M 列 333 與 486，L 列 336 與 489](docs/img/long-edit.png)
 
-*灰色是官方 release（深灰是同一個執行檔換設定），橘色是我們的 build。Qwen4-35B-A3B IQ2_XXS，每次生成 512 token，temperature 0，2026-12-17 量測。*
+![2026-12-25 速度階梯：六種負載下的 S、P、M 長條與 L 標記](docs/img/speed-ladder.png)
 
-## draft model 幫得了一個請求，卻拖累四個
+*灰色是官方 b13023，淺橘是我 2026-12-17 的上線版本（P 列），橘色是新的公開版 drafter 設定（M 列），黑色短線標記 L 列（私有 K18）。Qwen4-35B-A3B IQ2_XXS，temperature 0，生成 512 token（改碼上限 1600），2026-12-25 實測。*
 
-draft model 是個小模型，先猜接下來幾個 token，大模型再一次驗完。猜中的話，算一次就拿到好幾個 token。
-猜錯，或 GPU 正忙著處理其他請求，這些工就全是白做的。
+## 直接複製 server 指令（M 列，PowerShell）
 
-所以我加了兩個 server patch，決定什麼時候該 draft：
+```powershell
+$env:GGML_VK_SUBALLOCATION_BLOCK_SIZE = "268435456"
+$env:GGML_VK_DISABLE_CODEGEN = "1"
+.\llama-server.exe -m QWEN4.gguf -ngl 99 -np 4 -c 163840 -fa on -ctk q5_0 -ctv q5_0 -kvu --jinja --reasoning auto --lazy-mode on --load-mode none -ot per_layer_token_embd=CPU --spec-type draft-dflash2,ngram-mod -md DFLASH2-tap.gguf --spec-draft-n-max 3 --spec-busy-max 2 --spec-ngram-busy-max 2 --spec-ngram-mod-n-match 48 --spec-ngram-mod-n-min 16 --spec-ngram-mod-n-max 64
+```
+
+draft model 記得下載**公開的 `-tap` 版**（`dzannotti Qwen4-35B-A3B-DFlash2 Q8_0`），這一版有標 feature layer 名稱。
+在新的 llama.cpp 版本上，沒有 feature layer 名稱的 DFlash2 GGUF 一樣載得進去，但程式碼的接受率會從 0.795 掉到 0.656，速度從 221 掉到 186 tok/s（見 [results/2026-12-25](results/2026-12-25) 的 X 列）。
+
+## 2026-12-25 實測結果
+
+表中是所有請求加總起來的生成 tok/s，取中位數（`S`、`M`：n = 4；`P`、`L`：兩輪合計 n = 8）。`edit1` / `edit2` 是請模型把 50 行 Python 檔案裡的某個函式改名，再整段輸出回來，分別測同時 1 個和 2 個請求。
+
+| 列 | 版本 | 1 程式碼 | 1 文章 A | 1 文章 B | 2 混合 | 4 程式碼 | 4 混合 | edit1 | edit2 |
+|---|---|---|---|---|---|---|---|---|---|
+| S | 官方 b13023，預設參數 | 125.8 | 126.0 | 126.5 | 90.8 | 279.6 | 272.6 | 115.6 | 190.3 |
+| P | 2026-12-17 上線版（patch 0003-0006） | 199.4 | 150.1 | 118.2 | 187.8 | 249.1 | 241.6 | 196.1 | 251.4 |
+| **M** | **kit6 + 公開 DFlash2（`-tap`）+ n-gram** | **221.4** | **146.6** | **97.5** | **186.1** | **251.9** | **239.7** | **332.9** | **486.5** |
+| L | M + 私有 K18（目前上線） | 209.7 | 146.2 | 97.0 | 184.9 | 251.3 | 241.3 | 336.0 | 489.4 |
+
+看這張表要注意幾件事：
+
+- **只有改碼贏過 P 列。** 寫新的程式碼和文章時，L 跟 P 打平，有時還更慢（文章 B：97.0 對 118.2）。
+- **4 個請求同時跑時，我們的版本全都比官方版慢 10 % 左右**（程式碼 251 對 280）。
+- **每次跑的落差不小。** L 列的 `edit1` 介於 263.8 到 405.2 tok/s 之間。
+- **測試條件：** temperature 0，每請求 512 token，改碼上限 1600 token；context 設 163840（P 與 S 為 98304）。
+
+16k prompt 的 prefill 在 163840 context 下約 3000-3200 tok/s，專屬 VRAM 峰值 14.6 GB。
+同時開 Chrome 播本機 AV1 影片加 ffmpeg 1080p60 AMF 編碼（模擬看影片＋分享螢幕）時，12-24 上線版在 1-2 個請求的加權速度約 154 tok/s、影片幾乎沒掉幀（只掉 0.05 %）；沒有這些負載時約 157。
+
+## draft 是怎麼運作的
+
+draft model 會先猜接下來幾個 token，大模型再一次驗完。GPU 上已經塞了 3、4 個請求時，再猜下去只會拖慢所有人，所以我們加了 patch，忙碌中的請求一多就不 draft 了：
 
 ```mermaid
 flowchart TD
   R["某個請求要生成下一批 token"] --> B{"同時超過 2 個請求在忙？"}
   B -->|否| D["draft 3 個 token，一次驗完"]
-  B -->|"是（patch 0005）"| N["不開始新的 draft"]
-  N --> F["draft model 要用的特徵也不擷取（patch 0006）"]
+  B -->|"是（patch 0005 / kit6 0001）"| N["不開始新的 draft"]
+  N --> F["draft model 要用的特徵也不擷取"]
 ```
 
-- **Patch 0005（`--spec-busy-max 2`）**：超過 2 個請求在忙就停止 draft。4 個請求時掉的速度大部分靠它救回來：程式碼從 206 回到 267 tok/s，程式碼加文章混合從 167 回到 264。
-- **Patch 0006（每個請求各自的 draft 開關）**：不做 draft 的請求，連 draft model 要用的特徵擷取也跳過。4 個請求時再多 11 到 14 tok/s。
-- **Patch 0004**（[上游 PR 33695](patches/README.md)）：補上 DFlash2 draft model 需要的特徵。程式碼的 draft 接受率在我們的 build 是 0.84，官方版是 0.63。
+在 `patches/kit6`（基於上游 `30b3543c9`）中，`0001` 加上 `--spec-busy-max`，`0002`、`0003` 最佳化 RDNA3/4 的 Vulkan mat-vec shader，`0004` 加上 `--spec-ngram-busy-max`，並按 draft 類型分開統計，讓 `ngram-mod` 改碼時能直接沿用原文。
+**n-gram draft**（12-24 配對測試，temperature 0.3，6 輪）：採用 match 48 / min 16 / max 64 後，長改碼 **+84.3 % / +77.4 %**，短改碼 **+25.2 % / +29.8 %**（1 / 2 個請求），程式碼（-1.0 % / -0.7 %）、文章（+0.2 % / +0.2 %）、tool call（-0.4 % / +0.1 %）和重跑 agent 實際對話（-0.1 % / -0.4 %）幾乎不動。
+**新編譯版＋drafter**（12-22，8 輪配對中位數）：K18 配新版，單一請求時程式碼 +16.6 %、文章 +19.5 %、agent 文字 +13.2 %（2 請求 +4.1 / +4.5 / +12.6 %；4 請求約 -1 %）；換成舊的公開 drafter，單一請求則是 +3.8 / +5.9 / +10.5 %。
 
-4 個請求時，光是載入 draft model 還是有代價：最後的設定比完全不載入的版本（N 列）最多慢 3 %。
-文章很難猜（其中一個 prompt 的接受率只有 0.29），那種情況開 draft 反而比不開慢 7 %。
-受益最大的是單一程式碼請求：就算用官方版，加 draft model 也快 33 %。
+## 哪些嘗試沒用
 
-## 每一步的數字
+| 做法 | 結果 | 決定 |
+|---|---|---|
+| n-gram 視窗 24/4/32 與 32/16/32 | 24/4/32 重跑 agent 實際對話 -5.1 % / -6.1 %；32/16/32 為 -0.7 % / -2.3 % | 放棄 |
+| `-b 1024` | 長改碼 +0.5 %，2 請求 tool call -5.4 %，只省 41 MB VRAM | 放棄 |
+| DFlash2 整個 block 一次 draft（上游 PR 35503） | 改碼 -28.4 %、程式碼 -2.5 %、文章 -2.7 %（drafter 用的是因果注意力，多算那幾列只是白花時間） | 跑一輪就停 |
+| `GGML_VK_ENABLE_MEMORY_PRIORITY=1` | 空載 +0.15 %，影音負載下 -0.3 % | 放棄 |
+| 影音專用縮小設定（64k ctx、2 slot） | 最多 +0.55 %，4 請求卻 -13 % | 放棄 |
+| 少了 feature layer 名稱的 DFlash2 GGUF | 照樣能載入，但程式碼接受率 0.795 -> 0.656，速度 221 -> 186 tok/s | 請用 `-tap` 檔 |
 
-所有請求加總的生成 tok/s，取 4 次的中位數。「上線設定」指的是量測當天實際在用的設定。
-
-| 步驟 | 1 個請求 程式碼 | 1 個請求 文章 A | 1 個請求 文章 B | 2 個請求 混合 | 4 個請求 程式碼 | 4 個請求 混合 |
-|---|---|---|---|---|---|---|
-| S：官方 b13023，KV f16 | 129.9 | 130.7 | 129.5 | 91.6 [1] | 288.0 | 282.9 |
-| K：+ KV q5_0、embed table 放 CPU、unified KV | 128.6 | 129.8 | 128.8 | 203.3 | 286.7 | 280.5 |
-| D：K + DFlash2 draft model | 172.8 | 126.8 | 106.1 | 166.9 | 206.2 | 167.3 |
-| N：我們的 build，不用 draft model | 128.8 | 129.7 | 129.2 | 203.4 | 285.8 | 279.8 |
-| B：我們的 build（patch 0003-0005）+ `--spec-busy-max 2` | 203.3 | 156.8 | 121.3 | 202.4 | 266.6 | 263.9 |
-| Q：我們的 build（patch 0003-0006），draft 長度 4、busy-max 4 | 199.1 | 137.4 | 102.4 | 170.1 | 270.9 | 183.2 |
-| **P，上線設定**：我們的 build（patch 0003-0006）+ `--spec-busy-max 2` | **205.3** | **156.0** | **120.7** | **200.9** | **277.4** | **278.1** |
-
-[1] 官方版用 KV f16、同時跑 2 個請求時，4 次都只落在 90.6 到 92.7 tok/s。換成 unified KV（K 列）就有 203。原因還沒查。
-
-- **KV q5_0 加上 embedding table 放 CPU**：省下 VRAM，速度不掉。16 GB 因此裝得下 draft model，再加一個 4 個 slot 共用的 98304 token context 池。
-- **N 列和 K 列一樣快**，可見加速來自 patch，跟編譯器無關。
-- **Q 列原本看起來很有希望**（一次 draft 更長、4 個請求時也照樣 draft），實測 8 種負載全部輸給 P 列，慢 2 % 到 34 %。每個 draft token 的接受率下降（程式碼從 0.84 掉到 0.78，文章從 0.29 掉到 0.23）。拿 coding agent 的工作實測，1 個工作時慢 4 %，2 個工作時慢 7 %，4 個工作時快 2 %。
-- **另外掃過 8 種 draft 設定**，沒有一種能在所有負載都贏過 P 列。完整表格和 `llama-bench` 數字在 [docs/sweep.zh-TW.md](docs/sweep.zh-TW.md)。
-
-量測方式：
-
-- GPU：RX 9070 XT 16 GB（RDNA4），Windows 11，Vulkan。
-- 官方版：llama.cpp release b13023（commit `7258196bf`），官方下載的 Windows Vulkan 版。
-- 我們的版本：同一個 commit 加上 [patch](patches/README.md) 0003-0006，用 MSVC 編譯。0001 和 0002 是實驗用的，一律不開。
-- 模型：Qwen4-35B-A3B IQ2_XXS，draft model 用 Qwen4 專用的 DFlash2（`--spec-draft-n-max 3`，Q 列用 4）。
-- `llama-server -np 4`，context 98304。8 種負載，正序、反序各跑一輪，每輪重複 2 次，所以每個數字 n = 4。
-- 原始 JSONL、server 參數和 `llama-bench` 輸出：[results/2026-12-17](results/2026-12-17)。
+完整表格（包括原本放在這裡的 2026-12-17 階梯表、參數掃描和 `llama-bench` 數據）放在 [docs/sweep.zh-TW.md](docs/sweep.zh-TW.md)。
 
 ## 為什麼用 2-bit 量化
 
 16 GB 顯卡要同時裝下權重、KV cache 和 draft model。`UD-IQ2_XXS`（GPU 上 11.9 GB）三樣都放得下，engram（Qwen4 的 n-gram embedding table）留在 CPU 和 RAM。
 換大一點的量化檔，部分 expert 就得搬到 CPU，吞吐量跟著掉。
-
-![36 道 agent 任務：UD-IQ2_XXS 每小時 283 題，UD-Q4_K_XL 43 題，通過率相近](docs/img/quality-speed-vs-quality.png)
 
 | quant | ncmoe（放在 CPU 的 expert 層數） | c1 通過（滿分 36） | c4 通過（滿分 36） | c1 中位數秒數/題 | c1 題/小時 | gen tok/s c1 |
 |---|---|---|---|---|---|---|
@@ -81,45 +89,45 @@ flowchart TD
 任務是 36 道不公開的 agent 題目，跑 2 輪（兩輪都列出），同時 1 個請求（c1）或 4 個（c4）。資料：[task_run.csv](results/quality/task_run.csv)、[llama_bench_by_quant.csv](results/quality/llama_bench_by_quant.csv)。
 `UD-IQ2_XXS` 每小時完成的 c1 題數是 `UD-Q4_K_XL` 的 6.6 倍（283 對 43），通過數差不多（72 次裡 59 對 56）。
 
-代價是品質。Unsloth 公布的表格以原始 BF16 模型為基準，`UD-IQ2_XXS` 的平均 KL divergence 是 0.1935（token 機率分布偏掉多少，0 代表完全相同），首選 token 一致的比例是 84.0 %，準確率低 1.8 分。
-相關圖表、static 量化比較和我們自己的驗證放在 [docs/quality.zh-TW.md](docs/quality.zh-TW.md)。
+代價是品質會差一點。在 Unsloth 公布的表格中（基準為原始 BF16 模型），`UD-IQ2_XXS` 的平均 KL divergence 是 0.1935，首選 token 一致率 84.0 %，準確率低 1.8 分。
+相關圖表、static 量化比較與我們自己的驗證放在 [docs/quality.zh-TW.md](docs/quality.zh-TW.md)。
 
-## patch 會改變回答嗎？
+## patch 和 n-gram 會改變回答嗎？
 
-KV 格式和 draft 模式相同時，我們的 build 在 4 個 prompt 上產生的 512-token greedy 輸出和官方版一字不差（`K = N`，`D = B = P = Q`），兩次量測日都是如此。
-細節和 KLD 檢查見 [docs/quality.zh-TW.md](docs/quality.zh-TW.md#patch-一致性)。
+n-gram draft 的做法本來就不會影響模型能輸出什麼，因為每個 token 都要經過大模型驗證。在 40 道不公開的高難度題目上，新版通過 16 題、舊版 12 題（p = 0.22），沒有證據顯示兩者有差異。
+在 2026-12-17 的測試中，拿 4 個 prompt 用 greedy 各生成 512 token，只要 KV 格式和 draft 模式一樣，我們版本的輸出就和官方 b13023 完全相同（`K = N`、`D = B = P = Q`）。細節見 [docs/quality.zh-TW.md](docs/quality.zh-TW.md#patch-一致性)。
 
 ## 跟 Linux 比
 
-這台 PC 只跑 Windows，Linux 那筆數據是別人用他的 RX 9070 XT 跑的。大家跑的都是 llama.cpp 的標準測試（Llama 2 7B Q4_0，`llama-bench -fa 1`）。
+這台 PC 只跑 Windows，Linux 那筆數據是別人用他的 RX 9070 XT 跑的。兩邊跑的都是 llama.cpp 的標準測試（Llama 2 7B Q4_0，`llama-bench -fa 1`）。
 
 ![標準 llama-bench 測試：Linux 處理 prompt 較快，這台 Windows PC 生成略快](docs/img/linux-vs-windows.png)
 
-Linux（RADV）處理 prompt（pp512）快 42 %，生成（tg128）則是這台 PC 快 6 %。驅動、build、日期、GPU 調校全都不同，當成大致範圍看就好，不算嚴格對照。
+Linux（RADV）處理 prompt（pp512）快 42 %，生成（tg128）則是這台 PC 快 6 %。驅動、build、日期、GPU 調校全都不一樣，抓個大概就好，不能當成嚴格的對照。
 數字和出處見 [docs/sweep.zh-TW.md](docs/sweep.zh-TW.md#linux-和-windows)。
 
 ## 自己重跑
 
-1. 編譯我們的 server：看 [patches/README.md](patches/README.md)。
-2. 跑測速階梯（約 35 分鐘；`--cells` 選要跑哪些列，預設 `SKDNBPQ`）：
+1. 編譯 `patches/kit6`（或 P 列用的舊版 0003-0006）：見 [patches/README.md](patches/README.md)。
+2. 跑測速階梯（`SPM` 約 20 分鐘）：
    ```
-   python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --model QWEN4.gguf --draft DFLASH2.gguf --out results/NEW --no-guard
+   python bench/ladder.py --stock DIR --ours DIR --specbusy DIR --kit DIR --model QWEN4.gguf --draft DFLASH2.gguf --kit-draft DFLASH2-tap.gguf --cells SPM --skip-bench --out results/NEW --no-guard
    ```
-3. 畫圖：`python plots/plot_bench.py results/NEW`，品質圖用 `python plots/plot_quality.py`。
+3. 畫圖：`python plots/plot_bench.py results/NEW`（要另外畫舊版結果可加 `results/2026-12-17 --out DIR`）。
 
-prompt 放在 [bench/prompts.json](bench/prompts.json)。
+prompt 放在 [bench/prompts.json](bench/prompts.json)，改碼範本放在 [bench/edit_source.txt](bench/edit_source.txt)。
 
 ## 限制
 
 - 只有一台 PC、一張卡。所有數據都用同一組 GPU 調校：電壓 -60 mV、功耗上限 -30 %、VRAM 2800 MHz fast timing。
-- 官方 release 用 Clang 編譯，我們的 build 用 MSVC 19.44。
-- draft 能快多少要看內容，程式碼好猜，文章難猜。
-- 測試都是 temperature 0、每個請求 512 token。輸出更長或開取樣，數字可能不同。
-- 前一輪（[results/2026-12-13](results/2026-12-13)，S 到 P 列）和這次相差在 9 % 以內。2026-12-17 上午那一輪每一列都慢約 30 %，所以不列入：當時 Windows 桌面合成器（dwm）占了 2.4 GB VRAM，server 有一部分記憶體被擠到共用系統記憶體。
+- 官方 b13023 用 Clang 編譯，我們的版本用 MSVC 19.44。
+- draft 能加速多少很看內容：改碼和寫程式效果好，寫文章就很差。
+- 階梯測試為 temperature 0、每請求 512 token（改碼上限 1600）。開取樣或輸出更長時數字會變動；n-gram 配對測試採用 temperature 0.3。
+- 較早的測試資料留在 [results/2026-12-13](results/2026-12-13) 與 [results/2026-12-17](results/2026-12-17)。2026-12-17 上午那一輪因為 Windows dwm 占了 2.4 GB VRAM 而未列入。
 
 ## 這個 repo 還有什麼
 
-`local_agent.py` 是搭配這個 server 用的 coding agent 執行器。它在 10 個不公開任務上的通過率只能當 smoke test：[docs/harness.md](docs/harness.md)。
+`local_agent.py` 是搭配這個 server 用的 coding agent 執行器。它跑 10 個不公開任務的通過率，只能當 smoke test 看：[docs/harness.md](docs/harness.md)。
 
 ## 授權
 
