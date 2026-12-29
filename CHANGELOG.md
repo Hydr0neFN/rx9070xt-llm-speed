@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-30
+
+- Added `2026-12-30` verified Vulkan `MUL_MAT_ID` + sustained 5-min soak results (`results/2026-12-30/`), linking patches `0005`–`0007` in [`Hydr0neFN/vk-amd-kit`](https://github.com/Hydr0neFN/vk-amd-kit).
+- Apples-to-apples 4-slot 512t `DFlash2` (`d=2`): `195.98 -> 240.00 t/s` median (`+22.46 %`, VRAM flat `13.65 GB`); `pp4096`: `3659.8 -> 4832.6 t/s` (`+32.0 %` vs stock / `max 15.1 %` paper FP16); `pp512`: `4327.6 -> 4616.8 t/s` (`+6.7 %` / `max 14.4 %`).
+- Added Phase 2 load/switch/TTFT latency table (`--load-mode none` `+12.0 %` faster than `mmap`, switch `Qwen4 <-> Glimmer15` `15.7–23.2 s`, cache-hit `8K` TTFT `72.0 ms` / `101.3 ms`) and `032` 2-stage ping-pong rejection note.
+
 ## 2026-12-25
 
 - Updated `README.md` and `README.zh-TW.md` to the `2026-12-25` benchmark results (`results/2026-12-25`): rows `S`, `P`, `M` (public DFlash2 `-tap` + n-gram), and `L` (live with private K18).

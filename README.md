@@ -74,6 +74,23 @@ For the **build + drafter** (12-22, 8 paired rounds, median gain), K18 + new bui
 
 The full tables (2026-12-17 steps, draft setting sweep, `llama-bench`) are in [docs/sweep.md](docs/sweep.md).
 
+## Update on 2026-12-30 (Vulkan patches `0005`–`0007`, 5-min soak & latency)
+
+The three verified Vulkan `MUL_MAT_ID` patches in [`Hydr0neFN/vk-amd-kit`](https://github.com/Hydr0neFN/vk-amd-kit) (`b2395d0`) — `0005` (`GGML_VK_MMVID_MAX_N=20`), `0006` (branchless IEEE-754 sign-XOR for `IQ2_XXS/XS/S`), and `0007` (opt-in RDNA4 `128x64x32, WN=32` tile) — pair with `-ub 1024 --load-mode none` (`1780/1780` `MUL_MAT_ID` PASS, `772/772` greedy parity exact match `sha256 c7633f39f5f0f0eb`). Raw data: [results/2026-12-30](results/2026-12-30).
+
+| Test (`Qwen4-35B-A3B-UD-IQ2_XXS`, `RX 9070 XT`) | Baseline | Tuned (`0005`–`0007`, `-ub 1024`) | Gain / % paper FP16 max |
+|---|---:|---:|---|
+| `pp512` (5-round interleaved med) | `4327.6` stock (`4412.5` w/ `0006`) | **`4616.8 t/s`** (`sd 8.1`) | **`+6.7 %` vs stock / max `14.4 %`** |
+| `pp4096` (5-round interleaved med) | `3659.8` stock (`4351.1` w/ `0006`) | **`4832.6 t/s`** (`sd 9.6`) | **`+32.0 %` vs stock / max `15.1 %`** |
+| `tg128` (5-round interleaved med) | `151.69 t/s` | `151.53 t/s` (`sd 0.19`) | `-0.11 %` (flat) |
+| 1-slot `DFlash2` `d=3` (5-min soak, 6 mixed prompts) | `151.7` nospec | **`188.7 t/s` med** (`code 218.6–230.9`, `prose 143.8–146.9`) | **`+24.4 %`**, VRAM flat `13.41–13.42 GB` |
+| 4-slot `DFlash2` `d=2` (512t apples-to-apples) | `195.98` (`mn=8, ub=512, l=0`) | **`240.00 t/s` med** (`243.79 ± 18.67`, max `279.8`) | **`+22.46 %` med**, VRAM flat `13.65–13.67 GB` |
+
+- **Latency (`phase2_latency.jsonl`)**: `--load-mode none` is `+12.0 %` faster than `mmap` (`Qwen4` `9.18 s` vs `10.28 s`); switch `Qwen4 -> Glimmer15` `23.16 s`, `Glimmer15 -> Qwen4` `15.71 s` (`10.6 s` warm); cold `8K` TTFT `Qwen4 2.09 s` vs `Glimmer15 6.73 s` (`3.22x`), cache-hit `8K` TTFT **`72.0 ms`** (`Qwen4`) / **`101.3 ms`** (`Glimmer15`).
+- **Rejected (`2026-12-30`)**: 2-stage LDS ping-pong in `mul_mm.comp` (`1780/1780` PASS, but `pp512 -16.8 %` / `pp4096 -12.5 %` due to `38.7 KB` LDS reducing RDNA4 occupancy); shrinking `BN` to `32` (`-9.2 % / -11.0 %`); `MMVID_MAX_N=32` with `DFlash2` (acceptance dips `0.705 / 0.594`).
+- **Sensors note**: Windows ROCm 7.2 Adrenalin SDK lacks `rocm-smi`/`amd-smi`; VRAM polled live (zero leak), temp/W/clocks unreadable from CLI.
+- **Note vs 2026-12-25 row `M`**: row `M` uses `--spec-busy-max 2` (turns off DFlash2 at 4 slots); `0005`–`0007` unblocks keeping `DFlash2` ON at 4 slots (`+22.46 %` over `mn=8`).
+
 ## Why a 2-bit quant
 
 A 16 GB card has to hold the weights, the KV cache and the draft model at once. `UD-IQ2_XXS` (11.9 GB on the GPU) leaves room for all three, and the engram (Qwen4's n-gram embedding table) stays on CPU and RAM.
