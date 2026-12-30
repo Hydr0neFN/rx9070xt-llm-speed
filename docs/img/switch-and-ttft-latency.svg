@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 360" width="880" height="360" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="880" height="360" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="38" font-size="18" font-weight="700" fill="#0f172a">Model Load, Switch &amp; 8K TTFT Latency on RX 9070 XT (Before Glimmer15 NVMe Move)</text>
+<text x="32" y="58" font-size="12" fill="#475569">Source: results/2026-12-30/phase2_latency.jsonl. Note: Glimmer15 was on D: SSD (21.97 s); Qwen4 on C: NVMe (9.18 s). Re-bench after C:/glimmer15/ move pending.</text>
+<rect x="28" y="80" width="405" height="250" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="44" y="104" font-size="13.5" font-weight="700" fill="#0f172a">Cold Load &amp; Model Switch (seconds, lower better)</text>
+<text x="204" y="148" font-size="11.5" fill="#0f172a" text-anchor="end">Qwen4 --load-mode none (C:)</text>
+<rect x="212" y="134" width="61.0" height="22" rx="4" fill="#16a34a"/>
+<text x="279.0" y="149" font-size="11.5" font-weight="700" fill="#16a34a">9.18 s</text>
+<text x="204" y="192" font-size="11.5" fill="#0f172a" text-anchor="end">Qwen4 --load-mode mmap (C:)</text>
+<rect x="212" y="178" width="68.3" height="22" rx="4" fill="#64748b"/>
+<text x="286.3" y="193" font-size="11.5" font-weight="700" fill="#64748b">10.28 s</text>
+<text x="204" y="236" font-size="11.5" fill="#0f172a" text-anchor="end">Glimmer15 → Qwen4 switch</text>
+<rect x="212" y="222" width="95.0" height="22" rx="4" fill="#2563eb"/>
+<text x="313.0" y="237" font-size="11.5" font-weight="700" fill="#2563eb">14.31 s</text>
+<text x="204" y="280" font-size="11.5" fill="#0f172a" text-anchor="end">Qwen4 → Glimmer15 (D: SSD)</text>
+<rect x="212" y="266" width="145.9" height="22" rx="4" fill="#ea580c"/>
+<text x="363.9" y="281" font-size="11.5" font-weight="700" fill="#ea580c">21.97 s</text>
+<rect x="452" y="80" width="400" height="250" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="468" y="104" font-size="13.5" font-weight="700" fill="#0f172a">8K Prompt TTFT: Cold vs KV Cache Hit (ms)</text>
+<text x="627" y="148" font-size="11.5" fill="#0f172a" text-anchor="end">Glimmer15 cold 8K</text>
+<rect x="635" y="134" width="149.6" height="22" rx="4" fill="#ea580c"/>
+<text x="790.6" y="149" font-size="11.5" font-weight="700" fill="#ea580c">6.73 s</text>
+<text x="627" y="192" font-size="11.5" fill="#0f172a" text-anchor="end">Qwen4 cold 8K (3.22× faster)</text>
+<rect x="635" y="178" width="46.4" height="22" rx="4" fill="#2563eb"/>
+<text x="687.4" y="193" font-size="11.5" font-weight="700" fill="#2563eb">2.09 s</text>
+<text x="627" y="236" font-size="11.5" fill="#0f172a" text-anchor="end">Glimmer15 cache-hit 8K</text>
+<rect x="635" y="222" width="4.0" height="22" rx="4" fill="#0d9488"/>
+<text x="645.0" y="237" font-size="11.5" font-weight="700" fill="#0d9488">101.3 ms</text>
+<text x="627" y="280" font-size="11.5" fill="#0f172a" text-anchor="end">Qwen4 cache-hit 8K</text>
+<rect x="635" y="266" width="4.0" height="22" rx="4" fill="#16a34a"/>
+<text x="645.0" y="281" font-size="11.5" font-weight="700" fill="#16a34a">72.0 ms</text>
+</svg>

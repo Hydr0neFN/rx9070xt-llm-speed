@@ -76,6 +76,8 @@ The full tables (2026-12-17 steps, draft setting sweep, `llama-bench`) are in [d
 
 ## Update on 2026-12-30 (Vulkan patches `0005`–`0007`, 5-min soak & latency)
 
+![Model Load, Switch & 8K TTFT Latency on RX 9070 XT](docs/img/switch-and-ttft-latency.svg)
+
 The three verified Vulkan `MUL_MAT_ID` patches in [`Hydr0neFN/vk-amd-kit`](https://github.com/Hydr0neFN/vk-amd-kit) (`b2395d0`) — `0005` (`GGML_VK_MMVID_MAX_N=20`), `0006` (branchless IEEE-754 sign-XOR for `IQ2_XXS/XS/S`), and `0007` (opt-in RDNA4 `128x64x32, WN=32` tile) — pair with `-ub 1024 --load-mode none` (`1780/1780` `MUL_MAT_ID` PASS, `772/772` greedy parity exact match `sha256 c7633f39f5f0f0eb`). Raw data: [results/2026-12-30](results/2026-12-30).
 
 | Test (`Qwen4-35B-A3B-UD-IQ2_XXS`, `RX 9070 XT`) | Baseline | Tuned (`0005`–`0007`, `-ub 1024`) | Gain / % paper FP16 max |
