@@ -83,9 +83,9 @@ flowchart TD
 | `pp4096` | 4208.8 | 4718.4 | +12.1 % |
 | `tg128` | 151.1 | 150.9 | -0.1 % |
 
-`pp4096` 只把 `-ub` 調成 1024 就有 4499.2，在相同 `-ub` 下 patch 再加 4.9 %。英文版先前寫的 +32 % 有誤：當時拿來比的 stock 值是冷啟動跑出來的。原始資料在 [results/2026-12-30](results/2026-12-30) 的 `rebench*.jsonl`。
+`pp4096` 只把 `-ub` 調成 1024 就有 4499.2，在相同 `-ub` 下 patch 再加 4.9 %。英文版先前寫的 +32 % 有誤：當時拿來比的 stock 值來自該次 session 的第一輪 `llama-bench`（log 只把其中的 `pp512` 標成冷啟動），之後冷測也重現不出來。原始資料在 [results/2026-12-30](results/2026-12-30) 的 `rebench*.jsonl`。
 
-上面指令已拿掉 `GGML_VK_DISABLE_CODEGEN=1`。2026-12-25 的表格是開著這個變數量的；之後在較新的 build（`kit13`）測到它會拖慢 decode，`kit6` 上沒有重測。
+上面指令已拿掉 `GGML_VK_DISABLE_CODEGEN=1`。2026-12-25 表格的 L、M、X 三列是開著這個變數量的；之後在較新的 build（`kit13`）測到它會拖慢 decode，`kit6` 上沒有重測。
 
 ## 為什麼用 2-bit 量化
 
