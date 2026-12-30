@@ -17,7 +17,6 @@
 
 ```powershell
 $env:GGML_VK_SUBALLOCATION_BLOCK_SIZE = "268435456"
-$env:GGML_VK_DISABLE_CODEGEN = "1"
 .\llama-server.exe -m QWEN4.gguf -ngl 99 -np 4 -c 163840 -fa on -ctk q5_0 -ctv q5_0 -kvu --jinja --reasoning auto --lazy-mode on --load-mode none -ot per_layer_token_embd=CPU --spec-type draft-dflash2,ngram-mod -md DFLASH2-tap.gguf --spec-draft-n-max 3 --spec-busy-max 2 --spec-ngram-busy-max 2 --spec-ngram-mod-n-match 48 --spec-ngram-mod-n-min 16 --spec-ngram-mod-n-max 64
 ```
 
@@ -73,6 +72,20 @@ flowchart TD
 | 少了 feature layer 名稱的 DFlash2 GGUF | 照樣能載入，但程式碼接受率 0.795 -> 0.656，速度 221 -> 186 tok/s | 請用 `-tap` 檔 |
 
 完整表格（包括原本放在這裡的 2026-12-17 階梯表、參數掃描和 `llama-bench` 數據）放在 [docs/sweep.zh-TW.md](docs/sweep.zh-TW.md)。
+
+## 2026-12-30 更新（`llama-bench` 重測）
+
+[`vk-amd-kit`](https://github.com/Hydr0neFN/vk-amd-kit) 的 patch `0005`–`0007` 配 `-ub 1024`，`Qwen4-35B-A3B-UD-IQ2_XXS` 在 RX 9070 XT 上量到：
+
+| 測試 | 未加 patch（`-ub 512`） | 加 patch（`-ub 1024`） | 差距 |
+|---|---:|---:|---:|
+| `pp512` | 4329.2 | 4634.6 | +7.1 % |
+| `pp4096` | 4208.8 | 4718.4 | +12.1 % |
+| `tg128` | 151.1 | 150.9 | -0.1 % |
+
+`pp4096` 只把 `-ub` 調成 1024 就有 4499.2，在相同 `-ub` 下 patch 再加 4.9 %。英文版先前寫的 +32 % 有誤：當時拿來比的 stock 值來自該次 session 的第一輪 `llama-bench`（log 只把其中的 `pp512` 標成冷啟動），之後冷測也重現不出來。原始資料在 [results/2026-12-30](results/2026-12-30) 的 `rebench*.jsonl`。
+
+上面指令已拿掉 `GGML_VK_DISABLE_CODEGEN=1`。2026-12-25 表格的 L、M 兩列（和 `results/2026-12-25` 裡的 X 列）是開著這個變數量的；之後在較新的 build（`kit13`）測到它會拖慢 decode，`kit6` 上沒有重測。
 
 ## 為什麼用 2-bit 量化
 

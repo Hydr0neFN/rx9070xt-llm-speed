@@ -17,11 +17,11 @@ My live setting (row L) swaps in K18, my own fine-tuned draft model (not public)
 
 ```powershell
 $env:GGML_VK_SUBALLOCATION_BLOCK_SIZE = "268435456"
-$env:GGML_VK_DISABLE_CODEGEN = "1"
 .\llama-server.exe -m QWEN4.gguf -ngl 99 -np 4 -c 163840 -fa on -ctk q5_0 -ctv q5_0 -kvu --jinja --reasoning auto --lazy-mode on --load-mode none -ot per_layer_token_embd=CPU --spec-type draft-dflash2,ngram-mod -md DFLASH2-tap.gguf --spec-draft-n-max 3 --spec-busy-max 2 --spec-ngram-busy-max 2 --spec-ngram-mod-n-match 48 --spec-ngram-mod-n-min 16 --spec-ngram-mod-n-max 64
 ```
 
 Use the **public `-tap` variant** of the drafter (`dzannotti Qwen4-35B-A3B-DFlash2 Q8_0`), which names its feature layers.
+Rows L and M of the 2026-12-25 table below (and row X in `results/2026-12-25`) ran with `GGML_VK_DISABLE_CODEGEN=1`. The command no longer sets it: a later test on a newer build (`kit13`) showed that it costs decode speed. This was not re-tested on `kit6`.
 On the new llama.cpp base, a DFlash2 GGUF without feature layer names still loads, but code acceptance drops from 0.795 to 0.656 and speed from 221 to 186 tok/s (row X in [results/2026-12-25](results/2026-12-25)).
 
 ## Results on 2026-12-25
@@ -82,15 +82,22 @@ The three verified Vulkan `MUL_MAT_ID` patches in [`Hydr0neFN/vk-amd-kit`](https
 
 | Test (`Qwen4-35B-A3B-UD-IQ2_XXS`, `RX 9070 XT`) | Baseline | Tuned (`0005`–`0007`, `-ub 1024`) | Gain / % paper FP16 max |
 |---|---:|---:|---|
-| `pp512` (5-round interleaved med) | `4327.6` stock (`4412.5` w/ `0006`) | **`4616.8 t/s`** (`sd 8.1`) | **`+6.7 %` vs stock / max `14.4 %`** |
-| `pp4096` (5-round interleaved med) | `3659.8` stock (`4351.1` w/ `0006`) | **`4832.6 t/s`** (`sd 9.6`) | **`+32.0 %` vs stock / max `15.1 %`** |
-| `tg128` (5-round interleaved med) | `151.69 t/s` | `151.53 t/s` (`sd 0.19`) | `-0.11 %` (flat) |
+| `pp512` (`llama-bench`, re-measured) | `4329.2` unpatched, `-ub 512` | **`4634.6 t/s`** (`sd 8.5`) | **`+7.1 %`** |
+| `pp4096` (`llama-bench`, re-measured) | `4208.8` unpatched, `-ub 512` (`4499.2` at `-ub 1024`) | **`4718.4 t/s`** (`sd 4.3`) | **`+12.1 %`** (`+4.9 %` at equal `-ub`) |
+| `tg128` (`llama-bench`, re-measured) | `151.1 t/s` | `150.9 t/s` (`sd 0.13`) | `-0.1 %` (flat) |
+
+**Correction (2026-12-30):** an earlier version of this table said `pp4096` `+32.0 %` against a stock value of `3659.8`. That value came from the first `llama-bench` run of a session (`sd` `105`; the run log marked only its `pp512` cell as cold). It did not reproduce, also not in a later cold test. The `llama-bench` rows now come from 6 interleaved rounds (first round dropped), raw data in [results/2026-12-30](results/2026-12-30) (`rebench*.jsonl`, `S512` = unpatched, `T7` = `0005`–`0007`). "Unpatched" is the same build (`92cfb2d23`) without these patches.
+
+Against the official b13023 release, the current build (`0005`, `0007`, `0010`, `-ub 1024`) measured `pp512` `+18.0 %`, `pp4096` `+17.6 %` and `tg128` `+13.1 %` (3 rounds after warmup). That gap includes all upstream changes between the two builds, the local non-upstream commits in `kit13` (`0001`/`0002`, IQ `mmvq`, AMD dequant fallback, IQ3 repack), a different compiler, and any `-ub` difference (not recorded for the official run).
+
+| Server test | Baseline | Tuned | Gain |
+|---|---:|---:|---|
 | 1-slot `DFlash2` `d=3` (5-min soak, 6 mixed prompts) | `151.7` nospec | **`188.7 t/s` med** (`code 218.6–230.9`, `prose 143.8–146.9`) | **`+24.4 %`**, VRAM flat `13.41–13.42 GB` |
 | 4-slot `DFlash2` `d=2` (512t apples-to-apples) | `195.98` (`mn=8, ub=512, l=0`) | **`240.00 t/s` med** (`243.79 ± 18.67`, max `279.8`) | **`+22.46 %` med**, VRAM flat `13.65–13.67 GB` |
 
-- **Latency (`phase2_latency.jsonl` + `task1_nvme_switch.jsonl`)**: `--load-mode none` is `+12.0 %` faster than `mmap` (`Qwen4` `9.18 s` vs `10.28 s`). Moving `Glimmer15` from `D:` SSD to `C:` NVMe cut load from `22.05 s -> 12.96 s` first (**`1.70x`**) / **`9.81 s` warm (`2.25x`)**, and real `Qwen4 -> Glimmer15` switch from **`23.16 s -> 14.11 s` (`-39.1 %`)** (`Glimmer15 -> Qwen4`: `16.28 s`). Cold `8K` TTFT `Qwen4 2.09 s` vs `Glimmer15 6.73 s` (`3.22x`), cache-hit `8K` TTFT **`72.0 ms`** (`Qwen4`) / **`101.3 ms`** (`Glimmer15`).
+- **Latency (`phase2_latency.jsonl` + `task1_nvme_switch.jsonl`)**: In one run each, `--load-mode none` loaded `Qwen4` faster than `mmap` (`9.18 s` vs `10.28 s`). Moving `Glimmer15` from `D:` SSD to `C:` NVMe cut load from `22.05 s -> 12.96 s` first (**`1.70x`**) / **`9.81 s` warm (`2.25x`)**, and real `Qwen4 -> Glimmer15` switch from **`23.16 s -> 14.11 s` (`-39.1 %`)** (`Glimmer15 -> Qwen4`: `16.28 s`). Cold `8K` TTFT `Qwen4 2.09 s` vs `Glimmer15 6.73 s` (`3.22x`), cache-hit `8K` TTFT **`72.0 ms`** (`Qwen4`) / **`101.3 ms`** (`Glimmer15`).
 - **Rejected (`2026-12-30`)**: 2-stage LDS ping-pong in `mul_mm.comp` (`1780/1780` PASS, but `pp512 -16.8 %` / `pp4096 -12.5 %` due to `38.7 KB` LDS reducing RDNA4 occupancy); shrinking `BN` to `32` (`-9.2 % / -11.0 %`); `MMVID_MAX_N=32` with `DFlash2` (acceptance dips `0.705 / 0.594`).
-- **Update (`0010` + `GGML_VK_DISABLE_CODEGEN` removed, `2026-12-30`)**: removing `GGML_VK_DISABLE_CODEGEN=1` recovered **`+8.93 %` `tg128`** on `Qwen4` (`137.59 -> 149.87 t/s`) and **`+1.97 %`** on `Glimmer15` (`45.80 -> 46.70 t/s`, `EXACT_MATCH`). Adding patch **`0010`** (`dsv4_hc_post_rms_norm_mul.comp`, `n_tokens <= 512`, `30/30` PASS) pushed `Qwen4` `tg128` to a new record **`152.76 ± 0.18 t/s`** (`+1.93 %`, `14σ`, `5/5`, max **`153.00`**), `pp512 +0.67 %` (`4609.75`), `pp4096 -0.02 %` (`4825.37`). Pareto thinking sweep (`039`): turning thinking `off` (with `find=medium` on `Glimmer15`, `facts=low+128 / find=high` on `Qwen4`) cut task time **`2.0–5.5×`** while boosting `DFlash` draft acceptance to **`88–95 %`**.
+- **Update (`0010` + `GGML_VK_DISABLE_CODEGEN` removed, `2026-12-30`)**: removing `GGML_VK_DISABLE_CODEGEN=1` recovered **`+8.93 %` `tg128`** on `Qwen4` (`137.59 -> 149.87 t/s`) and **`+1.97 %`** on `Glimmer15` (`45.80 -> 46.70 t/s`, `EXACT_MATCH`). Adding patch **`0010`** (`dsv4_hc_post_rms_norm_mul.comp`, `n_tokens <= 512`, `30/30` PASS) pushed `Qwen4` `tg128` to a new record **`152.76 ± 0.18 t/s`** (`+1.93 %`, `14σ`, `5/5`, max **`153.00`**), `pp512 +0.67 %` (`4609.75`), `pp4096 -0.02 %` (`4825.37`). An earlier greedy parity run of `0010` diverged at token 4, and there is no parity run for the final patch, so treat `0010` as experimental (`30/30` covers `test-backend-ops` only). Pareto thinking sweep (`039`): turning thinking `off` (with `find=medium` on `Glimmer15`, `facts=low+128 / find=high` on `Qwen4`) made tasks `1.40–5.52×` faster (`Qwen4` against `high`: `1.40–2.92×`; `Glimmer15` against `medium`: `2.0–5.5×`), with `DFlash` draft acceptance of `65.9–94.0 %` per task kind on the speed set (`78.6 %` total) and `79.9–95.4 %` on the quality set (`87.8 %` total), n = 6 per kind.
 - **Sensors note**: Windows ROCm 7.2 Adrenalin SDK lacks `rocm-smi`/`amd-smi`; VRAM polled live (zero leak), temp/W/clocks unreadable from CLI.
 - **Note vs 2026-12-25 row `M`**: row `M` uses `--spec-busy-max 2` (turns off DFlash2 at 4 slots); `0005`–`0007` unblocks keeping `DFlash2` ON at 4 slots (`+22.46 %` over `mn=8`).
 
