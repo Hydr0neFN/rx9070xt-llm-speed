@@ -21,7 +21,7 @@ $env:GGML_VK_SUBALLOCATION_BLOCK_SIZE = "268435456"
 ```
 
 Use the **public `-tap` variant** of the drafter (`dzannotti Qwen4-35B-A3B-DFlash2 Q8_0`), which names its feature layers.
-Rows L, M and X of the 2026-12-25 table below ran with `GGML_VK_DISABLE_CODEGEN=1`. The command no longer sets it: a later test on a newer build (`kit13`) showed that it costs decode speed. This was not re-tested on `kit6`.
+Rows L and M of the 2026-12-25 table below (and row X in `results/2026-12-25`) ran with `GGML_VK_DISABLE_CODEGEN=1`. The command no longer sets it: a later test on a newer build (`kit13`) showed that it costs decode speed. This was not re-tested on `kit6`.
 On the new llama.cpp base, a DFlash2 GGUF without feature layer names still loads, but code acceptance drops from 0.795 to 0.656 and speed from 221 to 186 tok/s (row X in [results/2026-12-25](results/2026-12-25)).
 
 ## Results on 2026-12-25
